@@ -8,6 +8,11 @@ import { db } from "../config/db.js";
 export const services = db.collection("services");
 export const bookings = db.collection("bookings");
 export const transactions = db.collection("transactions");
+// Stripe webhook event ids — dedupe/idempotency for webhook processing.
+export const stripeEvents = db.collection("stripe_events");
+
+/** Transaction statuses (source of truth: transactionsSchema below). */
+export const TRANSACTION_STATUSES = ["pending", "succeeded", "failed", "refunded"];
 
 // JSON-Schema validators (MongoDB 5.0+). "References" (foreign keys) are
 // stored as the referenced document's _id:
@@ -65,7 +70,7 @@ const transactionsSchema = {
     currency: { bsonType: "string", pattern: "^[A-Z]{3}$" },
     stripeSessionId: { bsonType: "string", minLength: 1 },
     stripeSubscriptionId: { bsonType: ["string", "null"], description: "Nullable — the Stripe subscription may not be created yet" },
-    status: { bsonType: "string", enum: ["pending", "succeeded", "refunded"] },
+    status: { bsonType: "string", enum: ["pending", "succeeded", "failed", "refunded"] },
     createdAt: { bsonType: "date" },
   },
 };
@@ -79,13 +84,42 @@ async function ensureCollection(name, options) {
   }
 }
 
+/**
+ * Re-applies a $jsonSchema validator to an EXISTING collection.
+ *
+ * Validators only take effect when a collection is created — editing the
+ * schemas above does nothing for databases created earlier. collMod is safe
+ * here: it only widens what future writes may contain (e.g. the new "failed"
+ * transaction status) and never drops or re-validates existing documents.
+ */
+async function syncValidator(name, jsonSchema) {
+  await db.command({ collMod: name, validator: { $jsonSchema: jsonSchema } });
+}
+
 /** Creates the business collections with their validation rules (idempotent). */
 export async function ensureCollections() {
   await Promise.all([
     ensureCollection("services", { validator: { $jsonSchema: servicesSchema } }),
     ensureCollection("bookings", { validator: { $jsonSchema: bookingsSchema } }),
     ensureCollection("transactions", { validator: { $jsonSchema: transactionsSchema } }),
+    ensureCollection("stripe_events", {
+      validator: {
+        $jsonSchema: {
+          bsonType: "object",
+          required: ["type", "receivedAt"],
+          properties: {
+            type: { bsonType: "string" },
+            status: { bsonType: "string", enum: ["processing", "done"] },
+            receivedAt: { bsonType: "date" },
+            processedAt: { bsonType: ["date", "null"] },
+          },
+        },
+      },
+    }),
   ]);
+  // Existing databases keep their original validators — sync the ones whose
+  // schema changed (transactions gained the "failed" status).
+  await syncValidator("transactions", transactionsSchema);
 }
 
 /** Creates the business indexes (idempotent). */
@@ -117,5 +151,10 @@ export async function ensureIndexes() {
     transactions.createIndex({ createdAt: -1 }, { name: "transactions_created_at_desc" }),
     transactions.createIndex({ stripeSessionId: 1 }, { name: "transactions_stripe_session", unique: true }),
     transactions.createIndex({ stripeSubscriptionId: 1 }, { name: "transactions_stripe_subscription", unique: true, sparse: true }),
+    // stripe_events — auto-expire processed webhook ids after 30 days.
+    stripeEvents.createIndex(
+      { receivedAt: 1 },
+      { name: "stripe_events_ttl", expireAfterSeconds: 30 * 24 * 60 * 60 }
+    ),
   ]);
 }

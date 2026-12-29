@@ -1,7 +1,7 @@
 import { bookings } from '../db/collections.js';
 import { requireVendor } from '../middleware/authorize.js';
 import { badRequest, forbidden, notFound } from '../utils/services.js';
-import { findBookingById, isBookingStatus, statusFilter } from '../utils/bookings.js';
+import { BOOKING_STATUSES, findBookingById, isBookingStatus, statusFilter } from '../utils/bookings.js';
 
 /**
  * Vendor booking management routes.
@@ -48,11 +48,21 @@ async function setStatus(req, res, next, nextStatus) {
 }
 
 export function vendorBookingsRoutes(app) {
-  // GET /api/bookings/vendor — Pending requests for the vendor's own services
+  // GET /api/bookings/vendor — Bookings for the vendor's own services.
+  // Defaults to pending (the historical contract); ?status=<booking status>
+  // or ?status=all selects a different view.
   app.get('/api/bookings/vendor', requireVendor, async (req, res, next) => {
     try {
+      const raw = req.query.status === undefined ? 'pending' : req.query.status;
+      if (typeof raw !== 'string' || (raw !== 'all' && !BOOKING_STATUSES.includes(raw))) {
+        return badRequest(res, `status must be "all" or one of: ${BOOKING_STATUSES.join(', ')}`);
+      }
+
+      const where = { vendorId: req.user.id };
+      if (raw !== 'all') where.status = statusFilter(raw);
+
       const list = await bookings
-        .find({ vendorId: req.user.id, status: statusFilter('pending') })
+        .find(where)
         .sort({ createdAt: -1 })
         .limit(MAX_LIST_RESULTS)
         .toArray();

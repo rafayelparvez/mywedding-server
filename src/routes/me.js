@@ -7,6 +7,8 @@ export function meRoutes(app) {
       id: user.id,
       email: user.email,
       name: user.name,
+      role: user.role,
+      image: user.image ?? null,
       emailVerified: user.emailVerified,
     });
   });

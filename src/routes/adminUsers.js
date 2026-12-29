@@ -1,6 +1,7 @@
 import { authAdapter } from "../auth/index.js";
 import { requireAdmin } from "../middleware/authorize.js";
 import { USER_ROLES } from "../auth/roles.js";
+import { toObjectId } from "../utils/services.js";
 
 const MAX_LIMIT = 100;
 const DEFAULT_LIMIT = 50;
@@ -8,6 +9,7 @@ const SORT_FIELDS = ["createdAt", "email", "name", "id"];
 
 const badRequest = (res, message) => res.status(400).json({ error: { status: 400, message } });
 const notFound = (res, message) => res.status(404).json({ error: { status: 404, message } });
+const forbidden = (res, message) => res.status(403).json({ error: { status: 403, message } });
 
 /**
  * Admin user management endpoints — every route is protected by
@@ -92,6 +94,9 @@ export function adminUsersRoutes(app) {
 
   app.get("/api/admin/users/:userId", requireAdmin, async (req, res, next) => {
     try {
+      // User ids are 24-hex ObjectIds — anything else can never exist, and the
+      // adapter would throw on coercion (avoid a 500 for malformed input).
+      if (!toObjectId(req.params.userId)) return notFound(res, "User not found");
       const adapter = await authAdapter();
       const user = await adapter.findOne({ model: "user", where: [{ field: "id", value: req.params.userId }] });
       if (!user) return notFound(res, "User not found");
@@ -104,6 +109,7 @@ export function adminUsersRoutes(app) {
   // Block/unblock helper — updates isBlocked via the Better Auth adapter.
   const setBlocked = (blocked) => async (req, res, next) => {
     try {
+      if (!toObjectId(req.params.userId)) return notFound(res, "User not found");
       const adapter = await authAdapter();
       const where = [{ field: "id", value: req.params.userId }];
       const user = await adapter.findOne({ model: "user", where });
@@ -118,4 +124,35 @@ export function adminUsersRoutes(app) {
 
   app.post("/api/admin/users/:userId/block", requireAdmin, setBlocked(true));
   app.post("/api/admin/users/:userId/unblock", requireAdmin, setBlocked(false));
+
+  // Admin: change a user's role. Direct adapter write because `role` is
+  // declared input:false (Better Auth's own APIs strip it). Admins cannot
+  // change their own role — prevents accidental self-lockout.
+  app.patch("/api/admin/users/:userId", requireAdmin, async (req, res, next) => {
+    try {
+      const body = req.body ?? {};
+      const keys = Object.keys(body);
+      if (keys.length === 0) return badRequest(res, "Nothing to update");
+      if (keys.some((key) => key !== "role")) {
+        return badRequest(res, 'Only the "role" field can be updated');
+      }
+      if (!USER_ROLES.includes(body.role)) {
+        return badRequest(res, `role must be one of: ${USER_ROLES.join(", ")}`);
+      }
+      if (req.params.userId === req.user.id) {
+        return forbidden(res, "You cannot change your own role");
+      }
+      if (!toObjectId(req.params.userId)) return notFound(res, "User not found");
+
+      const adapter = await authAdapter();
+      const where = [{ field: "id", value: req.params.userId }];
+      const user = await adapter.findOne({ model: "user", where });
+      if (!user) return notFound(res, "User not found");
+      await adapter.update({ model: "user", where, update: { role: body.role } });
+      const updated = await adapter.findOne({ model: "user", where });
+      res.status(200).json(updated ?? user);
+    } catch (err) {
+      next(err);
+    }
+  });
 }

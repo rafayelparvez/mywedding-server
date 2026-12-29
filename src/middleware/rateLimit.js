@@ -99,3 +99,12 @@ export const serviceWriteLimiter = rateLimit({
   max: 60,
   message: "Too many service changes. Please try again later.",
 });
+
+// Checkout creates Stripe sessions server-side — limit harder than the broad
+// /api bucket so a single vendor can't spam session creation.
+export const checkoutLimiter = rateLimit({
+  name: "checkout",
+  windowMs: 15 * 60_000,
+  max: 10,
+  message: "Too many checkout attempts. Please try again later.",
+});

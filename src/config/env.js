@@ -49,6 +49,11 @@ const CLIENT_URL = trimTrailingSlash(
 // with a controlled 503 instead of preventing the whole server from starting.
 const IMGBB_API_KEY = (process.env.IMGBB_API_KEY || "").trim() || null;
 
+// Optional: Stripe payments stay disabled until both values are configured.
+// Missing keys make checkout/webhook endpoints return a controlled 503.
+const STRIPE_SECRET_KEY = (process.env.STRIPE_SECRET_KEY || "").trim() || null;
+const STRIPE_WEBHOOK_SECRET = (process.env.STRIPE_WEBHOOK_SECRET || "").trim() || null;
+
 // Optional: number of reverse-proxy hops (e.g. "1" on Vercel/Render/nginx).
 // Needed so rate limiting sees the real client IP instead of the proxy's.
 const TRUST_PROXY = trustProxy((process.env.TRUST_PROXY || "").trim());
@@ -62,5 +67,7 @@ export const env = {
   BETTER_AUTH_SECRET,
   BETTER_AUTH_URL,
   IMGBB_API_KEY,
+  STRIPE_SECRET_KEY,
+  STRIPE_WEBHOOK_SECRET,
   TRUST_PROXY,
 };

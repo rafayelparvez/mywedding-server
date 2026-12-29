@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 import { requireVendor } from "../middleware/authorize.js";
 import { serviceWriteLimiter } from "../middleware/rateLimit.js";
 import { services } from "../db/collections.js";
+import { withLock } from "../utils/mutex.js";
 import {
   MAX_SERVICE_IMAGES,
   SERVICE_TEXT_LIMITS,
@@ -30,19 +31,24 @@ const fieldErrors = {
  * Validates the updatable/creatable fields of a service. Returns the
  * validated fields or `{ error }`.
  *
+ * Bounds and image safety are enforced here so bad input produces a 400
+ * instead of reaching the MongoDB validator (which would surface as a 500).
+ *
  * With `requireAll: true` (create), serviceName/category/description/price are
  * all required. With `requireAll: false` (update), only present fields are
  * validated.
  */
-function validateServiceFields(body, { requireAll = true } = {}) {
+export function validateServiceFields(body, { requireAll = true } = {}) {
   const result = {};
   const validators = {
-    serviceName: isNonEmptyString,
-    category: isNonEmptyString,
-    description: isNonEmptyString,
+    serviceName: (v) => isBoundedString(v, SERVICE_TEXT_LIMITS.serviceName),
+    category: (v) => isBoundedString(v, SERVICE_TEXT_LIMITS.category),
+    description: (v) => isBoundedString(v, SERVICE_TEXT_LIMITS.description),
     price: isNonNegativeNumber,
-    location: (v) => v === undefined || isNonEmptyString(v),
-    images: (v) => v === undefined || (Array.isArray(v) && v.every((i) => isNonEmptyString(i))),
+    location: (v) => v === undefined || isBoundedString(v, SERVICE_TEXT_LIMITS.location),
+    images: (v) =>
+      v === undefined ||
+      (Array.isArray(v) && v.length <= MAX_SERVICE_IMAGES && v.every((i) => isSafeImageReference(i))),
   };
   for (const field of Object.keys(validators)) {
     const value = body[field];
@@ -60,7 +66,7 @@ function validateServiceFields(body, { requireAll = true } = {}) {
 
 export function vendorServicesRoutes(app) {
   // Vendor: create a service. New services default to Pending.
-  app.post("/api/services", requireVendor, async (req, res, next) => {
+  app.post("/api/services", requireVendor, serviceWriteLimiter, async (req, res, next) => {
     try {
       const validated = validateServiceFields(req.body ?? {});
       if (validated.error) return badRequest(res, validated.error);
@@ -97,7 +103,7 @@ export function vendorServicesRoutes(app) {
   });
 
   // Vendor: update own service. Status changes go through publish/unpublish.
-  app.patch("/api/services/:id", requireVendor, async (req, res, next) => {
+  app.patch("/api/services/:id", requireVendor, serviceWriteLimiter, async (req, res, next) => {
     try {
       const service = await findServiceById(req.params.id);
       if (!service || service.vendorId !== req.user.id) return notFound(res);
@@ -122,7 +128,7 @@ export function vendorServicesRoutes(app) {
   });
 
   // Vendor: delete own service.
-  app.delete("/api/services/:id", requireVendor, async (req, res, next) => {
+  app.delete("/api/services/:id", requireVendor, serviceWriteLimiter, async (req, res, next) => {
     try {
       const service = await findServiceById(req.params.id);
       if (!service || service.vendorId !== req.user.id) return notFound(res);
@@ -135,18 +141,24 @@ export function vendorServicesRoutes(app) {
 
   // Vendor: publish (set status active). Requires admin approval first, and
   // free vendors are limited to 3 active services.
-  app.post("/api/services/:id/publish", requireVendor, async (req, res, next) => {
+  app.post("/api/services/:id/publish", requireVendor, serviceWriteLimiter, async (req, res, next) => {
     try {
       const service = await findServiceById(req.params.id);
       if (!service || service.vendorId !== req.user.id) return notFound(res);
       if (service.approved !== true) {
         return forbidden(res, "Admin approval is required before publishing");
       }
-      if (!isPremiumVendor(req.user)) {
-        const active = await activeServiceCount(req.user.id, service._id);
-        if (active >= 3) return forbidden(res, "Free vendors can have at most 3 active services");
-      }
-      await services.updateOne({ _id: service._id }, { $set: { status: "active" } });
+      // Count + activate is serialized per vendor so two concurrent publishes
+      // cannot both pass the Free plan cap (single-process lock).
+      const outcome = await withLock(`services:${req.user.id}`, async () => {
+        if (!isPremiumVendor(req.user)) {
+          const active = await activeServiceCount(req.user.id, service._id);
+          if (active >= 3) return { error: "Free vendors can have at most 3 active services" };
+        }
+        await services.updateOne({ _id: service._id }, { $set: { status: "active" } });
+        return {};
+      });
+      if (outcome.error) return forbidden(res, outcome.error);
       const updated = await findServiceById(req.params.id);
       res.status(200).json(updated);
     } catch (err) {
@@ -155,7 +167,7 @@ export function vendorServicesRoutes(app) {
   });
 
   // Vendor: unpublish (set status inactive).
-  app.post("/api/services/:id/unpublish", requireVendor, async (req, res, next) => {
+  app.post("/api/services/:id/unpublish", requireVendor, serviceWriteLimiter, async (req, res, next) => {
     try {
       const service = await findServiceById(req.params.id);
       if (!service || service.vendorId !== req.user.id) return notFound(res);

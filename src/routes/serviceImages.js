@@ -1,5 +1,5 @@
 import { services } from '../db/collections.js';
-import { findServiceById } from '../utils/services.js';
+import { findServiceById, MAX_SERVICE_IMAGES, badRequest, forbidden, notFound } from '../utils/services.js';
 import { requireVendor } from '../middleware/authorize.js';
 import { uploadSingleImage } from '../middleware/upload.js';
 import { imageUploadLimiter } from '../middleware/rateLimit.js';
@@ -16,39 +16,48 @@ import { uploadImage } from '../utils/imgbb.js';
 /**
  * POST /api/services/:id/image — Upload an image for a service.
  * The service must exist and belong to the authenticated vendor.
- * The service must be in a state where images can be added (pending/approved but not yet having images, or active).
+ * The role check runs before multipart parsing so unauthorized callers
+ * never reach the upload path.
  */
 export function serviceImageRoutes(app) {
-  app.post('/api/services/:id/image', imageUploadLimiter, uploadSingleImage, requireVendor, async (req, res, next) => {
+  app.post('/api/services/:id/image', imageUploadLimiter, requireVendor, uploadSingleImage, async (req, res, next) => {
     try {
       const { id } = req.params;
 
-      // Look up the service
       const service = await findServiceById(id);
       if (!service) {
-        return res.status(404).json({ error: { status: 404, message: 'Service not found' } });
+        return notFound(res, 'Service not found');
       }
 
       // Check authorization — vendor can only manage their own service images
       if (service.vendorId !== req.user.id) {
-        return res.status(403).json({ error: { status: 403, message: 'You do not have access to this service' } });
+        return forbidden(res, 'You do not have access to this service');
       }
 
-      // If multer didn't populate req.file, delegate to next handler
       if (!req.file) {
-        return res.status(400).json({ error: { status: 400, message: 'No image file provided' } });
+        return badRequest(res, 'No image file provided');
+      }
+
+      // The schema caps images at MAX_SERVICE_IMAGES — guard before pushing
+      // so the array never exceeds the validator (which would 500).
+      const existingImages = service.images || [];
+      if (existingImages.length >= MAX_SERVICE_IMAGES) {
+        return badRequest(res, `A service can have at most ${MAX_SERVICE_IMAGES} images`);
       }
 
       // Upload to ImgBB
       // multer exposes the declared type as `mimetype` (lowercase).
       const hostedUrl = await uploadImage(req.file.buffer, req.file.mimetype);
 
-      // Update the service — append the image URL to the existing images array
-      const existingImages = service.images || [];
-      const updated = await services.updateOne(
-        { _id: service._id },
+      // Atomic guard: `images.10` must not exist (fewer than 10 elements),
+      // so the array can never exceed the validator's cap even under races.
+      const result = await services.updateOne(
+        { _id: service._id, 'images.10': { $exists: false } },
         { $push: { images: hostedUrl } }
       );
+      if (result.matchedCount === 0) {
+        return badRequest(res, `A service can have at most ${MAX_SERVICE_IMAGES} images`);
+      }
 
       const updatedService = await findServiceById(id);
       res.status(200).json({ image: hostedUrl, service: updatedService });
@@ -64,7 +73,7 @@ export function serviceImageRoutes(app) {
 
       const service = await findServiceById(id);
       if (!service) {
-        return res.status(404).json({ error: { status: 404, message: 'Service not found' } });
+        return notFound(res, 'Service not found');
       }
 
       res.status(200).json({ images: service.images || [] });

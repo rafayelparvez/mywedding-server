@@ -12,8 +12,9 @@ function escapeRegExp(value) {
 /**
  * Validates query params for the public services list. Returns the where
  * clause + list options, or `{ error }` on invalid input.
+ * Exported for unit tests.
  */
-function parsePublicOptions(query) {
+export function parsePublicOptions(query) {
   if (query.search !== undefined && typeof query.search !== "string") {
     return { error: "search must be a string" };
   }

@@ -79,10 +79,19 @@ export function toObjectId(value) {
   }
 }
 
+/**
+ * True only for a premium plan WITH a valid, future expiry.
+ *
+ * The expiry is REQUIRED: the Next.js signup accepts `subscriptionPlan` as an
+ * input field, so a crafted signup could carry a premium plan name without ever
+ * paying. Only verified Stripe webhooks write both fields together
+ * (`activateSubscription`), so a missing/garbage/past expiry is never premium.
+ */
 export function isPremiumVendor(user) {
   if (!user?.subscriptionPlan || !PREMIUM_PLANS.includes(user.subscriptionPlan)) return false;
-  const expiresAt = user.subscriptionExpiresAt ? new Date(user.subscriptionExpiresAt) : null;
-  if (expiresAt && !Number.isNaN(expiresAt.getTime()) && expiresAt <= new Date()) return false;
+  if (!user.subscriptionExpiresAt) return false;
+  const expiresAt = new Date(user.subscriptionExpiresAt);
+  if (Number.isNaN(expiresAt.getTime()) || expiresAt <= new Date()) return false;
   return true;
 }
 

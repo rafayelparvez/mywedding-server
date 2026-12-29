@@ -5,12 +5,11 @@ import {
   badRequest,
   findServiceById,
   forbidden,
-  isBoundedString,
   isNonEmptyString,
   notFound,
   toObjectId,
 } from '../utils/services.js';
-import { findBookingById, isBookingStatus, statusFilter } from '../utils/bookings.js';
+import { BOOKING_STATUSES, findBookingById, isBookingStatus, statusFilter } from '../utils/bookings.js';
 
 /**
  * Customer booking routes.
@@ -112,11 +111,18 @@ export function bookingsRoutes(app) {
     }
   });
 
-  // GET /api/bookings — Get own bookings
+  // GET /api/bookings — Get own bookings (optional ?status= filter).
   app.get('/api/bookings', async (req, res, next) => {
     try {
+      const where = { customerId: req.user.id };
+      if (req.query.status !== undefined) {
+        if (typeof req.query.status !== 'string' || !BOOKING_STATUSES.includes(req.query.status)) {
+          return badRequest(res, `status must be one of: ${BOOKING_STATUSES.join(', ')}`);
+        }
+        where.status = statusFilter(req.query.status);
+      }
       const list = await bookings
-        .find({ customerId: req.user.id })
+        .find(where)
         .sort({ createdAt: -1 })
         .limit(MAX_LIST_RESULTS)
         .toArray();

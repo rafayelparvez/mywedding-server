@@ -1,5 +1,6 @@
 import { services } from "../db/collections.js";
 import { requireAdmin } from "../middleware/authorize.js";
+import { withLock } from "../utils/mutex.js";
 import {
   SERVICE_STATUSES,
   activeServiceCount,
@@ -18,7 +19,8 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function parseAdminOptions(query) {
+/** Exported for unit tests. */
+export function parseAdminOptions(query) {
   if (query.search !== undefined && typeof query.search !== "string") return { error: "search must be a string" };
   if (query.category !== undefined && !isNonEmptyString(query.category)) return { error: "category must be a non-empty string" };
   if (query.location !== undefined && !isNonEmptyString(query.location)) return { error: "location must be a non-empty string" };
@@ -122,21 +124,30 @@ export function adminServicesRoutes(app) {
       }
 
       if (body.status === "active") {
-        // Publishing requires admin approval first.
-        if (service.approved !== true) {
-          return forbidden(res, "Approve the service before changing it to active");
-        }
-        // Enforce the free-vendor limit (excluding this service itself).
-        const user = await getUserById(service.vendorId);
-        if (!isPremiumVendor(user)) {
-          const active = await activeServiceCount(service.vendorId, service._id);
-          if (active >= 3) {
-            return forbidden(res, "Free vendors can have at most 3 active services");
+        // Same per-vendor lock as the vendor publish route: count + activate
+        // must be serialized so concurrent requests cannot exceed the cap.
+        const outcome = await withLock(`services:${service.vendorId}`, async () => {
+          // Publishing requires admin approval first.
+          if (service.approved !== true) {
+            return { error: "Approve the service before changing it to active", status: 403 };
           }
+          const user = await getUserById(service.vendorId);
+          if (!isPremiumVendor(user)) {
+            const active = await activeServiceCount(service.vendorId, service._id);
+            if (active >= 3) {
+              return { error: "Free vendors can have at most 3 active services", status: 403 };
+            }
+          }
+          await services.updateOne({ _id: service._id }, { $set: { status: "active" } });
+          return {};
+        });
+        if (outcome.error) {
+          return outcome.status === 403 ? forbidden(res, outcome.error) : badRequest(res, outcome.error);
         }
+      } else {
+        await services.updateOne({ _id: service._id }, { $set: { status: "inactive" } });
       }
 
-      await services.updateOne({ _id: service._id }, { $set: { status: body.status } });
       const updated = await findServiceById(req.params.id);
       res.status(200).json(updated);
     } catch (err) {

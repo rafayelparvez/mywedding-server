@@ -1,89 +1,76 @@
-# AGENTS.md — My Wedding Server
+# AGENTS.md — mywedding-server
 
-Express 5 + MongoDB API for the MyWedding marketplace. It shares the frontend's
-`mywedding` database and **only verifies** JWTs issued by the Next.js Better Auth
-instance — it never issues logins, sessions, or passwords.
+Express 5 + MongoDB (Atlas) JSON API for the MyWedding marketplace. It **only verifies** Better Auth JWTs issued by the sibling Next.js frontend (`C:\projects\Assignments\mywedding`, which shares the `mywedding` DB and `BETTER_AUTH_SECRET`) — it never issues logins, sessions, or passwords.
 
 ## Commands
 
-| Command | What it does |
-|---|---|
-| `npm start` | `node index.js` |
-| `npm run dev` | `node --watch index.js` |
-| `npm test` | Stub: prints an error and exits 1. No test framework, no `test/` dir. |
+- `npm run dev` — `node --watch index.js`
+- `npm start` — `node index.js`
+- `npm test` — `node --experimental-test-module-mocks --test "test/**/*.test.js"` (offline: in-memory Mongo pinned to mongod 7.0.16, safe env defaults in `test/helpers/setEnv.js` before any `src/` import, Stripe signatures generated locally). No lint/format/typecheck/CI config.
+- npm only (`package-lock.json`). ESM (`"type": "module"`): every relative import needs the `.js` extension.
+- Node ≥ 20.19 (`mongodb`/`bson` declare it; `kysely` wants ≥22 — Node 18 will not do). Sanity check without booting the server: `node -e "import('./src/app.js')"` — needs `.env`, catches syntax/import/env errors, does not connect to Mongo.
 
-- npm only (`package-lock.json`) — no pnpm/yarn. No lint, format, typecheck, build, or CI config.
-- ESM (`"type": "module"`): relative imports must include the `.js` extension.
-- Node ≥ 18 required (global `fetch`, `node --watch`, Express 5).
-- No README; `API_DOCUMENTATION.md` and `SERVER_AUDIT.md` are partly stale (see Known Issues).
+## Environment
 
-## Setup
+- Startup fails fast if MongoDB is unreachable (`connect()` pings) — no offline/dev-without-DB mode.
+- Env vars are validated in `src/config/env.js` (source of truth; `.env.example` is the annotated template): `MONGODB_URI` and `BETTER_AUTH_SECRET` required; `CLIENT_URL` required when `NODE_ENV=production` (CORS origin); `PORT` default 8000; `IMGBB_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` optional (upload/checkout/webhook answer a controlled 503 without them); `TRUST_PROXY` = proxy hop count so rate limiting sees real client IPs.
+- `.env` also contains `ADMIN_EMAIL`/`ADMIN_PASSWORD`; no code reads them.
 
-- Copy `.env.example` → `.env`. Startup fails fast if Atlas is unreachable (`db.admin().ping()` in `connect()`), so there is no offline/dev-without-DB mode.
-- Validated in `src/config/env.js`: `MONGODB_URI` and `BETTER_AUTH_SECRET` required; `PORT` (8000, 1–65535); `NODE_ENV`; `CLIENT_URL` (required only when `NODE_ENV=production`); `BETTER_AUTH_URL` (defaults to `http://localhost:3000`, also used as the JWT `issuer`).
-- `BETTER_AUTH_SECRET` and the DB name `mywedding` (hardcoded in `src/config/db.js`) must match the frontend's setup, or every protected request 401s.
-- `IMGBB_API_KEY` is read raw via `process.env` in `src/utils/imgbb.js`; it is **not** in `.env.example` and **not** validated by `env.js`. `STRIPE_*` values exist in `.env` but no code reads them yet.
+## Wiring (order matters)
 
-## Architecture
+Boot (`index.js`): `createApp()` → `connect()` → `ensureCollections()` → `ensureIndexes()` → `listen(PORT)`. SIGINT/SIGTERM close the Mongo client.
 
-- Boot order in `index.js`: `createApp()` → `connect()` → `ensureCollections()` → `ensureIndexes()` → `listen(PORT)`. Startup errors exit 1; SIGTERM/SIGINT close the Mongo client.
-- Layered app: config → db → auth → middleware → routes. `src/app.js` owns wiring; keep route logic out of `index.js`/`app.js`.
-- Middleware order in `src/app.js` matters: `cors({ origin: env.CLIENT_URL, credentials: true })` → `express.json()` → health routes → public service routes → `app.use('/api', authenticate)` → route modules → 404 → `errorHandler`.
-- Public routes are public **because they are registered before** the `/api` authenticate mount. New public endpoints must go there; anything after is authenticated.
+Order in `src/app.js`:
 
-### Key modules
+1. `securityHeaders` → `cors(origin: CLIENT_URL, credentials: true)` → `apiLimiter` on `/api` → **`stripeWebhookRoutes` (raw body, BEFORE `express.json`)** → `express.json({ limit: '1mb' })`.
+2. **Public** routes (`healthRoutes`, `publicServicesRoutes`, `planRoutes`) — public *because they register before* the auth mount. New public endpoints must go here.
+3. `app.use('/api', authenticate)` — everything else under `/api` requires a valid JWT. Do not re-add auth in handlers.
+4. Route modules → JSON 404 → `errorHandler` (last).
+5. **`vendorBookingsRoutes` must stay registered before `bookingsRoutes`**, otherwise `GET /api/bookings/:id` captures `/api/bookings/vendor` and treats `"vendor"` as an id.
 
-| Path | Purpose |
-|---|---|
-| `src/config/env.js` | Only place that loads dotenv and validates env |
-| `src/config/db.js` | Shared `MongoClient` + `db = client.db("mywedding")`, `connect()`, `close()` |
-| `src/auth/index.js` | Better Auth instance (exported as `auth`, not `betterAuth`) + async `authAdapter()` |
-| `src/auth/roles.js` | `USER_ROLES`, `ROLE_HIERARCHY`, `canAccess`, `roleLevel` |
-| `src/middleware/authenticate.js` | Bearer extraction, `auth.api.verifyJWT`, DB lookup, blocked check, sets `req.user` |
-| `src/middleware/authorize.js` | `requireUser` / `requireVendor` / `requireAdmin` / `requireRole`, `isOwner`, `requireOwn` |
-| `src/db/collections.js` | `services`, `bookings`, `transactions` handles, validators, indexes |
-| `src/utils/services.js` | Validators, `findServiceById`, `activeServiceCount`, `isPremiumVendor`, response helpers |
-| `src/utils/imgbb.js` | ImgBB upload + profile-image middleware (expects `req.file`) |
+The webhook route (`POST /api/payments/webhook`) needs the RAW body for signature verification, so it must stay before `express.json` but after `apiLimiter`.
 
-### Auth & identity
+`src/app.js` owns wiring; keep route logic in `src/routes/*` and `index.js` thin.
 
-- `authenticate` verifies `Bearer <token>` with `auth.api.verifyJWT({ body: { token, issuer: env.BETTER_AUTH_URL } })`, loads the user through the adapter, and rejects missing/invalid/expired tokens, unknown users, and `isBlocked === true`.
-- `authorize.js` exports `requireAuth` (alias of `authenticate`) but **not** `authenticate`; import `authenticate` from `src/middleware/authenticate.js`.
-- Hierarchy is `user < vendor < admin`; unknown or missing roles get level 0.
-- `authAdapter()` is async and its `where` is always an array: `[{ field: "id", value }]`. `findMany` supports `operator: "contains", mode: "insensitive"` (see `adminUsers.js`).
-- Better Auth fields `role`, `isBlocked`, and subscription fields are declared `input: false` — the auth API cannot change them. Admin blocking works by calling `adapter.update` directly.
-- `/api` is already authenticated, so handlers should not re-add `authenticate`. `bookings.js`, `vendorBookings.js`, and `serviceImages.js` do, which just verifies the JWT twice.
+## Auth & identity
+
+- `authenticate` (`src/middleware/authenticate.js`) verifies `Bearer <token>` via `auth.api.verifyJWT(..., issuer: env.BETTER_AUTH_URL)`, reloads the user from the DB, rejects `isBlocked === true`, sets `req.user`.
+- `src/middleware/authorize.js` exports `requireAuth` (alias of `authenticate`), `requireUser`/`requireVendor`/`requireAdmin`/`requireRole`, `isOwner`, `requireOwn` — but **not** `authenticate`; import that from `src/middleware/authenticate.js`.
+- Hierarchy `user < vendor < admin`; unknown/missing role = level 0 (`src/auth/roles.js`).
 - Derive identity only from `req.user.id`. Never accept `customerId`, `vendorId`, or `role` from a request body.
-- `PATCH /api/profile` whitelists only `name` (any other field → 400). The image route expects `req.body.image` to be set by the ImgBB middleware.
+- `role` is declared `input: false` in Better Auth; admin block/unblock and profile updates call `adapter.update` directly. `PATCH /api/profile` accepts only `name` (any other field → 400).
 
 ## Data model
 
-- Collections: `services`, `bookings`, `transactions`, created with `$jsonSchema` validators. Users/sessions/accounts belong to Better Auth — do not create auth collections.
-- `ensureCollections()` / `ensureIndexes()` are idempotent and run on every boot.
-- Validators only apply when a collection is first created. `createCollection` returns `NamespaceExists` on later boots and **ignores changed schemas**, so editing `src/db/collections.js` does not update an existing DB — use `collMod` (or drop the collection).
-- Mixed id types: `services.vendorId`, `bookings.vendorId`, `bookings.customerId` are Better Auth **string** ids; `services._id` and `bookings.serviceId` are **ObjectId**. Convert with `new ObjectId(...)` inside try/catch and return 400/404 rather than throwing.
-- A partial unique index on `(serviceId, customerId, status: "pending")` enforces one pending booking per service/customer.
-- Service lifecycle: created as `approved: false, status: "pending"`; `PATCH /api/services/:id` rejects `status`/`approved` changes; publish requires prior admin approval; free vendors are capped at 3 active services (`PREMIUM_PLANS` bypass the cap).
+- DB name `mywedding` is hardcoded in `src/config/db.js`. Business collections `services`, `bookings`, `transactions`, `stripe_events` are created with `$jsonSchema` validators + indexes by `ensureCollections()`/`ensureIndexes()` (idempotent, run every boot). Users/sessions/accounts belong to Better Auth — never create auth collections.
+- **Validators only apply when a collection is first created.** `ensureCollections()` therefore also runs `collMod` on `transactions` (schema changes, e.g. the `failed` status) — new schema fields need the same treatment, and `collMod` never re-validates existing documents.
+- **Mixed id types**: `services.vendorId`, `bookings.vendorId`, `bookings.customerId` are Better Auth *string* ids; `services._id`, `bookings.serviceId` are BSON *ObjectId* (`toObjectId()` in `src/utils/services.js` returns null on bad input — return 400/404, don't throw).
+- Booking statuses are lowercase `pending|accepted|rejected|cancelled`. Legacy rows may be capitalized — query with `statusFilter()` and compare with `isBookingStatus()` from `src/utils/bookings.js`.
+- Service lifecycle: created `{ approved: false, status: "pending" }` → admin approves → vendor publishes (`status: "active"`). `PATCH /api/services/:id` rejects `status`/`approved` changes. Free vendors capped at 3 active services (`PREMIUM_PLANS` bypass). A partial unique index enforces one `pending` booking per service + customer.
 
 ## Routes
 
-Public (before auth mount): `GET /` (JSON message), `GET /health` (pings DB → 200/503), `GET /api/services` (default limit 50, max 100), `GET /api/services/:id` (approved + active only).
+- Public: `GET /`, `GET /health` (DB ping → 200/503), `GET /api/services` (default limit 50, max 100, only `approved + active`), `GET /api/services/:id`.
+- Authenticated, under `/api`: `/api/me`, `/api/profile` (+ image), `/api/vendor/services`, vendor service CRUD/publish + `POST /api/services/:id/image`, `GET /api/services/:id/images` (any auth), `/api/bookings` (+ `/vendor`, accept/reject/cancel), `/api/admin/services`, `/api/admin/users`, `/api/upload/image`.
+- Role gates: vendor → `requireVendor` on `/api/vendor/*`, service writes, `POST /api/services/:id/image`, checkout/cancel; admin → `requireAdmin` on `/api/admin/*` and `/api/dashboard/admin`.
+- Duplicate pending booking → **409** (pre-checked, plus `err.code === 11000` from the partial unique index — keep both paths).
 
-| Area | Endpoints | Access |
-|---|---|---|
-| Profile | `GET /api/me` (id/email/name/emailVerified), `GET/PATCH /api/profile`, `PATCH /api/profile/image` | any auth |
-| Vendor services | `POST /api/services`, `GET /api/vendor/services`, `PATCH/DELETE /api/services/:id`, `POST /api/services/:id/publish`, `.../unpublish`, `POST /api/services/:id/image` | vendor, owner |
-| Service images | `GET /api/services/:id/images` | any auth |
-| Customer bookings | `POST /api/bookings`, `GET /api/bookings`, `GET /api/bookings/:id`, `PATCH /api/bookings/:id/cancel` | any auth, own records |
-| Vendor bookings | `GET /api/bookings/vendor`, `PATCH /api/bookings/:id/accept`, `.../reject` | vendor, own services |
-| Admin services | `GET /api/admin/services`, `POST .../:id/approve`, `.../reject`, `PATCH .../:id/status`, `DELETE .../:id` | admin |
-| Admin users | `GET /api/admin/users`, `GET .../:userId`, `POST .../block`, `.../unblock` | admin |
+### Payments & dashboards
 
-Errors are always `{ error: { status, message } }`; 5xx messages are masked. Use the helpers in `src/utils/services.js` and pass unexpected failures to `next(err)`.
+- `src/payments/*`: `plans.js` (plan catalog, ids must match `PREMIUM_PLANS`), `stripe.js` (lazy client + offline signature verification), `subscriptions.js` (read model + trusted adapter writes), `webhooks.js` (event handlers, no Stripe API calls).
+- `POST /api/payments/checkout` (vendor) creates a Stripe Checkout session and a `pending` transaction row; it **never** activates premium — only the verified webhook does (`checkout.session.completed` + `payment_status === "paid"`).
+- Webhook idempotency: event ids live in `stripe_events` (`_id` = event id, 30-day TTL). Duplicates are acked with `{ received: true, duplicate: true }`. A crashed attempt (`status: "processing"`) is retried because handlers are idempotent.
+- `upsertTransactionForSession` uses `{ upsert: true }` — without it a webhook for an unrecorded session silently matches nothing and the payment is lost.
+- `isPremiumVendor` (`src/utils/services.js`) requires a premium plan **and** a valid future `subscriptionExpiresAt`. A missing/garbage/past expiry is never premium — the frontend signup accepts `subscriptionPlan` as input, so expiry-less premium rows must not bypass the free cap.
+- Dashboards: `/api/dashboard/{customer,vendor,admin}` — every number computed from real DB records (`src/routes/dashboards.js`).
+- Admin transaction listing: `GET /api/admin/transactions`; vendor's own rows: `GET /api/payments/transactions`.
 
-## Known issues (verify/fix before building on these)
+## Conventions
 
-1. **Booking status casing is inconsistent.** Routes write `"Pending"` / `"Accepted"` / `"Rejected"` / `"Cancelled"`, but the schema enum allows only `"pending"` / `"confirmed"` / `"cancelled"`. On a DB created with validators, booking inserts and status updates fail validation — and the partial index on `"pending"` never matches. Align casing end-to-end if you touch bookings.
-2. **`GET /api/bookings/vendor` is shadowed** by `GET /api/bookings/:id`, which is registered earlier, so it treats `"vendor"` as an id and returns 400 "Invalid booking ID". Reorder/rename to expose it.
-3. **Image uploads are not wired.** No multer/busboy/multipart parser exists in dependencies or `app.js`, so `req.file` is never populated (and the code reads `req.file.mimeType`, while multer uses `mimetype`). Upload endpoints return 400 / never upload. Adding a parser plus the `mimetype` fix and `IMGBB_API_KEY` is required before they work.
-4. **Docs drift.** `API_DOCUMENTATION.md` documents intended multipart behavior and booking responses the code does not produce; `SERVER_AUDIT.md` is a planning snapshot. Treat `src/routes/*.js` as the source of truth.
+- Errors are always `{ error: { status, message } }`; 5xx messages are masked unless `err.expose`. Use `badRequest`/`notFound`/`forbidden` from `src/utils/services.js`; wrap handlers in try/catch and pass unexpected failures to `next(err)`.
+- Uploads: multer memory storage, single file field **`image`**, 10 MB, magic-byte validated in `src/utils/imgbb.js`, hosted on ImgBB (key from `env.IMGBB_API_KEY`).
+- Rate limiters (`src/middleware/rateLimit.js`) are in-memory per process and reset on restart: `/api` 300/min, booking create 30/15min, image upload 20/15min, service write 60/hour (applied to all vendor service writes), checkout 10/15min.
+- Ownership checks are inline (`resource.vendorId !== req.user.id`); `requireOwn`/`isOwner` are exported but no route uses them — don't assume they're the established pattern.
+- `express.json` caps bodies at 1 MB, but `services.images` allows data URLs up to 2 MB each — inline base64 images can't round-trip. Upload → hosted ImgBB URL is the working flow.
+- `transactions` is written by checkout + webhook handlers and read by `/api/payments/transactions`, `/api/admin/transactions` and the dashboards. Statuses: `pending|succeeded|failed|refunded`.
+- Better Auth's mongo adapter maps `id` ↔ `_id`: stored user docs have **no** `id` field, lookups by `id` are coerced to `ObjectId`. Test helpers must insert users the same way (`test/helpers/bootstrap.js#createUser`).

@@ -2,9 +2,9 @@ import { createApp } from "./app.js";
 import { connect } from "./config/db.js";
 import { ensureCollections, ensureIndexes } from "./db/collections.js";
 
-// Shared by the Vercel entrypoints (root index.js and api/index.js). A Vercel
-// function must never call app.listen() or process.exit(): the platform owns
-// the HTTP server, and exiting kills the instance (FUNCTION_INVOCATION_FAILED).
+// Used by the Vercel entrypoint (root index.js). A Vercel function must never
+// call app.listen() or process.exit(): the platform owns the HTTP server, and
+// exiting kills the instance (FUNCTION_INVOCATION_FAILED).
 
 export const app = createApp();
 
@@ -26,27 +26,22 @@ function ensureSchema() {
   return schemaPromise;
 }
 
-export default async function handler(req, res) {
+/** Connects lazily per instance; an unreachable DB answers 503 and is retried next request. */
+export async function ensureReady(req, res, next) {
   try {
-    // connect() is memoized and resets itself on failure, so a cold start
-    // that cannot reach MongoDB retries on the next request.
+    // connect() is memoized and resets itself on failure.
     await connect();
   } catch (error) {
     console.error(
       "[serverless] MongoDB connection failed (check MONGODB_URI and Atlas Network Access):",
       error
     );
-    // Plain Node response API: Express helpers (res.status/res.json) are only
-    // attached once the request passes through the Express app.
-    res.statusCode = 503;
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.setHeader("Cache-Control", "no-store");
-    return res.end(
-      JSON.stringify({ error: { status: 503, message: "Service temporarily unavailable" } })
-    );
+    return res
+      .status(503)
+      .set("Cache-Control", "no-store")
+      .json({ error: { status: 503, message: "Service temporarily unavailable" } });
   }
 
   await ensureSchema();
-
-  return app(req, res);
+  return next();
 }

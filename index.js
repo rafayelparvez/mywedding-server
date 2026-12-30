@@ -1,12 +1,21 @@
 import { pathToFileURL } from "node:url";
 
-import handler, { app } from "./src/serverless.js";
+import express from "express";
+
+import { app, ensureReady } from "./src/serverless.js";
 import { close, connect } from "./src/config/db.js";
 import { ensureCollections, ensureIndexes } from "./src/db/collections.js";
 import { env } from "./src/config/env.js";
 
-// Vercel's Express preset uses this default export as the function handler.
-export default handler;
+// Vercel's Express preset serves the default export of the FIRST candidate
+// file that imports `express` (index.js is checked before src/app.js). This
+// file must keep importing express, or Vercel falls through to src/app.js,
+// which has no default export, and every request fails.
+const server = express();
+server.disable("x-powered-by");
+server.use(ensureReady, app);
+
+export default server;
 
 async function startLocalServer() {
   let server;

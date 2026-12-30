@@ -1,249 +1,350 @@
-# mywedding-server
+# MyWedding Server 💒
 
-Express 5 + MongoDB JSON API for the MyWedding marketplace (customer / vendor / admin).
+REST API for **MyWedding**, a wedding planning marketplace with customers, vendors and admins. It handles services, bookings, Stripe subscriptions, image uploads, dashboards and moderation.
 
-The server **only verifies** Better Auth JWTs issued by the sibling Next.js frontend (`../mywedding`). It never issues logins, sessions or passwords, and it never creates Better Auth collections — users live in the shared `mywedding` database owned by the frontend's Better Auth instance.
+The web app lives in [mywedding](https://github.com/rafayelparvez/mywedding). That app signs users in with Better Auth; this server **only verifies** the resulting JWTs.
+
+## Table of contents
+
+- [Features](#features)
+- [Tech stack](#tech-stack)
+- [Getting started](#getting-started)
+- [Environment variables](#environment-variables)
+- [Authentication and roles](#authentication-and-roles)
+- [API reference](#api-reference)
+- [Business rules](#business-rules)
+- [Database](#database)
+- [Stripe setup](#stripe-setup)
+- [Security](#security)
+- [Testing](#testing)
+- [Project structure](#project-structure)
+- [Deployment](#deployment)
+- [Troubleshooting](#troubleshooting)
 
 ## Features
 
-- **Marketplace services** — public catalog with search/filter/sort, vendor CRUD, admin approval workflow, publish/unpublish lifecycle.
-- **Bookings** — customers request services, vendors accept/reject, customers cancel; duplicate pending requests return 409 (pre-check + partial unique index).
-- **Stripe subscriptions** — Checkout sessions for `premium` / `business` / `enterprise` plans, signature-verified idempotent webhook processing, Premium activation and expiry tracking.
-- **Role dashboards** — customer, vendor and admin stats computed from real database records.
-- **Admin tooling** — user block/unblock/role management, service moderation, transaction monitoring with vendor enrichment.
-- **Image uploads** — magic-byte validated, hosted on ImgBB (server-side key).
-- **Security** — JWT-only identity, role hierarchy, per-route ownership checks, rate limiting, security headers, bounded bodies, safe error responses.
+- Public service catalog with search, filters, sorting and pagination
+- Vendor service management with an admin approval workflow
+- Booking requests with accept, reject and cancel actions
+- Stripe Checkout subscriptions with verified, idempotent webhooks
+- Customer, vendor and admin dashboards
+- User blocking, role management and transaction monitoring
+- Image uploads to ImgBB with file content checks
 
 ## Tech stack
 
-- **Runtime**: Node.js ≥ 20.19, ESM (`"type": "module"`, relative imports need `.js`)
-- **Framework**: Express 5 (async errors propagate automatically)
-- **Database**: native MongoDB driver (no ODM), `$jsonSchema` validators + indexes created idempotently at boot
-- **Auth**: Better Auth JWT verification (`auth.api.verifyJWT`) — issuance belongs to the frontend
-- **Payments**: `stripe` (Checkout + webhooks)
-- **Tests**: `node:test` + `mongodb-memory-server` (fully offline)
-
-## Requirements
-
-- Node.js ≥ 20.19
-- A MongoDB database named `mywedding` (Atlas or local)
-- The frontend's `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` (shared signing keys)
-
-## Setup
-
-```bash
-npm install
-cp .env.example .env      # then fill in real values
-npm run dev               # node --watch index.js, http://localhost:8000
-```
-
-Sanity check without booting the server (catches syntax/import/env errors, no DB connection):
-
-```bash
-node -e "import('./src/app.js')"
-```
-
-Startup fails fast if MongoDB is unreachable — there is no offline mode.
-
-## Commands
-
-| Command | What it does |
+| Area | Technology |
 |---|---|
-| `npm run dev` | Dev server with auto-reload |
-| `npm start` | Production server |
-| `npm test` | `node --test` suite (unit + integration, offline) |
+| Runtime | Node.js 20.19+ (ES modules) |
+| Framework | Express 5 |
+| Database | MongoDB (native driver) |
+| Auth | Better Auth 1.7.32 (JWT verification) |
+| Payments | Stripe |
+| Uploads | Multer, ImgBB |
+| Security | Helmet, CORS, custom rate limiter |
+| Testing | `node:test`, `mongodb-memory-server` |
 
-## Testing
+## Getting started
 
-`npm test` runs the whole suite with `node --test`. Tests are fully offline and never touch real credentials or the real database:
+### Prerequisites
 
-- `test/helpers/setEnv.js` pins safe env defaults **before** any `src/` import, so a developer's real `.env` can never point a test run at Atlas, Stripe or ImgBB.
-- `test/helpers/bootstrap.js` starts an isolated in-memory MongoDB (`mongodb-memory-server`, mongod pinned to 7.0.16), boots the real Express app on an ephemeral port, and provides `createUser`/`signToken` helpers that go through the server's own Better Auth instance — the exact verification path `authenticate` uses.
-- Webhook tests generate genuine Stripe signatures **offline**: the test helper computes the `t=...,v1=HMAC-SHA256` header with `node:crypto` over the raw body, exactly the scheme `stripe.webhooks.constructEvent` verifies — no network, no live keys, no stripe CLI.
+- Node.js 20.19 or later, and npm
+- MongoDB, local or Atlas
+- The [frontend](https://github.com/rafayelparvez/mywedding), using the same database and `BETTER_AUTH_SECRET`
 
-Each test file runs in its own process, so suites cannot leak state into each other.
+### Installation
 
-## Authentication
+```bash
+git clone https://github.com/rafayelparvez/mywedding-server.git
+cd mywedding-server
+npm install
+cp .env.example .env     # then fill in the values
+npm run dev              # http://localhost:8000
+```
 
-1. The frontend logs the user in through Better Auth and sends `Authorization: Bearer <JWT>` to this API.
-2. `src/middleware/authenticate.js` verifies the token **cryptographically** via `auth.api.verifyJWT` (JWKS/EdDSA, issuer = `BETTER_AUTH_URL`), then reloads the user from the database and rejects `isBlocked === true`.
-3. `req.user` is the ONLY identity source. `customerId`, `vendorId` and `role` are never trusted from request bodies.
-4. Role gates (`user < vendor < admin`) live in `src/middleware/authorize.js`: `requireUser`, `requireVendor`, `requireAdmin`. Unknown roles get level 0 (no access).
+Check that it is running:
 
-## Error handling
+```bash
+curl http://localhost:8000/health
+```
 
-Every error — thrown, rejected (Express 5) or `next(err)` — ends in `src/middleware/errorHandler.js` and answers with a consistent shape:
+The server stops at startup if it cannot reach MongoDB.
+
+### Scripts
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Start with auto-reload (`local.js`) |
+| `npm start` | Start the server (`local.js`) |
+| `npm test` | Run unit and integration tests |
+
+## Environment variables
+
+| Variable | Required | Description |
+|---|---|---|
+| `MONGODB_URI` | Yes | Connection string. The database name is always `mywedding`. |
+| `BETTER_AUTH_SECRET` | Yes | Must match the frontend. |
+| `BETTER_AUTH_URL` | No | JWT issuer. Default `http://localhost:3000`. |
+| `CLIENT_URL` | In production | Allowed CORS origin and Stripe redirect base. Default `http://localhost:3000`. |
+| `NODE_ENV` | No | Default `development`. |
+| `PORT` | No | Default `8000`. |
+| `TRUST_PROXY` | No | Number of reverse proxy hops, so rate limiting sees real client IPs. |
+| `IMGBB_API_KEY` | No | Without it, uploads return `503`. |
+| `STRIPE_SECRET_KEY` | No | Without it, checkout and cancellation return `503`. |
+| `STRIPE_WEBHOOK_SECRET` | No | Without it, the webhook returns `503`. |
+
+## Authentication and roles
+
+Send the token issued by the frontend with every protected request:
+
+```http
+Authorization: Bearer <token>
+```
+
+The server verifies the signature, issuer and expiry, reloads the user from the database, and rejects blocked accounts. Identity always comes from the token and database, never from the request body.
+
+Roles are hierarchical: `user` < `vendor` < `admin`. A vendor route therefore also admits admins, although ownership checks still apply.
+
+## API reference
+
+Base URL: `http://localhost:8000`. Errors always use this shape:
 
 ```json
 { "error": { "status": 404, "message": "Not found" } }
 ```
 
-- 4xx messages pass through; **5xx messages are masked** (`Internal server error`) unless the error sets `err.expose`.
-- Malformed JSON → 400, oversized bodies → 413, unmatched routes → JSON 404.
-- Route helpers `badRequest` / `notFound` / `forbidden` (`src/utils/services.js`) build the shape.
+### Public
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/` | Service information |
+| GET | `/health` | Database health check |
+| GET | `/api/services` | List approved, active services |
+| GET | `/api/services/:id` | Get one public service |
+| GET | `/api/plans` | List subscription plans |
+| POST | `/api/payments/webhook` | Stripe webhook (signature verified) |
+
+Query parameters for `GET /api/services`:
+
+| Parameter | Description |
+|---|---|
+| `search` | Matches name, category, description and location |
+| `category`, `location` | Exact match |
+| `sortBy` | `price` (default) or `createdAt` |
+| `sortOrder` | `asc` (default) or `desc` |
+| `limit` | 1 to 100 (default 50) |
+| `offset` | 0 or more |
+
+```bash
+curl "http://localhost:8000/api/services?category=Venue&sortBy=price&sortOrder=asc&limit=10"
+```
+
+### Account
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/me` | Current user |
+| GET, PATCH | `/api/profile` | Read profile, or update `name` |
+| PATCH | `/api/profile/image` | Update profile photo |
+| POST | `/api/upload/image` | Upload an image |
+| GET | `/api/services/:id/images` | Get a service's images |
+
+### Bookings (customer)
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/api/bookings` | Request a booking (not available to admins) |
+| GET | `/api/bookings` | List own bookings |
+| GET | `/api/bookings/:id` | Get one booking |
+| PATCH | `/api/bookings/:id/cancel` | Cancel a pending booking |
+
+Example request body:
+
+```json
+{
+  "serviceId": "<service id>",
+  "eventDate": "2027-03-15",
+  "eventLocation": "Dhaka",
+  "message": "We expect about 200 guests."
+}
+```
+
+### Vendor
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/vendor/services` | List own services |
+| POST | `/api/services` | Create a service |
+| PATCH, DELETE | `/api/services/:id` | Update or delete own service |
+| POST | `/api/services/:id/publish` | Publish an approved service |
+| POST | `/api/services/:id/unpublish` | Unpublish |
+| POST | `/api/services/:id/image` | Add a service image |
+| GET | `/api/bookings/vendor` | Booking requests (`status`, default `pending`) |
+| PATCH | `/api/bookings/:id/accept` | Accept a request |
+| PATCH | `/api/bookings/:id/reject` | Reject a request |
+
+Example body for creating a service (`location` and `images` are optional):
+
+```json
+{
+  "serviceName": "Candid Wedding Photography",
+  "category": "Photography",
+  "description": "Full-day coverage with an edited album.",
+  "price": 500,
+  "location": "Dhaka"
+}
+```
+
+### Subscriptions and payments
+
+| Method | Endpoint | Access | Description |
+|---|---|---|---|
+| GET | `/api/subscription` | Any user | Subscription status |
+| POST | `/api/subscription/cancel` | Vendor | Cancel at period end |
+| POST | `/api/payments/checkout` | Vendor | Start Stripe Checkout |
+| GET | `/api/payments/transactions` | Any user | Own transactions |
+
+### Dashboards
+
+| Method | Endpoint | Access |
+|---|---|---|
+| GET | `/api/dashboard/customer` | User and above |
+| GET | `/api/dashboard/vendor` | Vendor and above |
+| GET | `/api/dashboard/admin` | Admin |
+
+### Admin
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/admin/services` | List all services |
+| POST | `/api/admin/services/:id/approve` | Approve |
+| POST | `/api/admin/services/:id/reject` | Reject |
+| PATCH | `/api/admin/services/:id/status` | Set `active` or `inactive` |
+| DELETE | `/api/admin/services/:id` | Delete |
+| GET | `/api/admin/users` | List and search users |
+| GET | `/api/admin/users/:userId` | User details |
+| PATCH | `/api/admin/users/:userId` | Change role (not your own) |
+| POST | `/api/admin/users/:userId/block` | Block |
+| POST | `/api/admin/users/:userId/unblock` | Unblock |
+| GET | `/api/admin/transactions` | List transactions |
+
+## Business rules
+
+- **Service lifecycle:** created (`pending`, unapproved) → admin approves → vendor publishes (`active`).
+- **Free plan:** at most 3 active services.
+- **Premium status:** requires a paid plan **and** a future expiry date.
+- **Bookings:** `pending`, `accepted`, `rejected`, `cancelled`. A second pending request for the same service returns `409`. Vendors cannot book their own services.
+- **Activation:** only a verified Stripe webhook activates a subscription.
+
+### Plans
+
+| Plan | Price (USD per month) |
+|---|---|
+| Premium | $29 |
+| Business | $79 |
+| Enterprise | $149 |
+
+All paid plans remove the active service limit. Plans are defined in `src/payments/plans.js`.
 
 ## Database
 
-DB name `mywedding` is hardcoded in `src/config/db.js`. Collections created by `ensureCollections()` / `ensureIndexes()` at boot (idempotent):
-
 | Collection | Purpose |
 |---|---|
-| `services` | listings; `vendorId` is a Better Auth string id, `_id` is an ObjectId |
-| `bookings` | requests; `serviceId` ObjectId, `customerId`/`vendorId` strings; partial unique index = one `pending` row per service + customer |
-| `transactions` | Stripe payments (`pending|succeeded|failed|refunded`), unique `stripeSessionId`, sparse-unique `stripeSubscriptionId` |
-| `stripe_events` | webhook event ids for idempotency (30-day TTL on `receivedAt`) |
+| `services` | Service listings |
+| `bookings` | Booking requests |
+| `transactions` | Stripe payments |
+| `stripe_events` | Processed webhook events (30-day expiry) |
 
-Users/sessions/accounts belong to Better Auth and are never created or modified by this server's schema code. **Validators only apply when a collection is first created** — schema changes are re-applied with `collMod` (never `drop`), which never re-validates existing documents.
+User and session collections belong to Better Auth. Running `local.js` creates the business collections, validators and indexes.
 
-## Rate limiting
+## Stripe setup
 
-In-memory fixed windows in `src/middleware/rateLimit.js` (per process — put a shared limiter in front for multi-instance deployments):
+1. Put a **test** secret key (`sk_test_...`) in `STRIPE_SECRET_KEY`.
+2. Forward webhooks with the Stripe CLI:
 
-| Bucket | Limit |
+   ```bash
+   stripe listen --forward-to localhost:8000/api/payments/webhook
+   ```
+
+3. Copy the printed `whsec_...` value into `STRIPE_WEBHOOK_SECRET` and restart the server.
+4. Sign in as a vendor, start checkout, and pay with card `4242 4242 4242 4242`.
+
+For a deployed webhook, subscribe to:
+
+- `checkout.session.completed`
+- `checkout.session.async_payment_failed`
+- `invoice.payment_failed`
+- `customer.subscription.updated`
+- `customer.subscription.deleted`
+
+## Security
+
+- JWT verification on every protected route, plus role and ownership checks
+- CORS limited to `CLIENT_URL`, with security headers from Helmet
+- JSON bodies limited to 1 MB
+- Images: JPEG, PNG, GIF or WebP, up to 10 MB, checked by file content
+- Webhook signatures verified against the raw body
+- Internal error details hidden from 5xx responses
+
+### Rate limits
+
+| Scope | Limit |
 |---|---|
-| all `/api` traffic | 300/min per IP (or per user when authenticated) |
-| booking create | 30 / 15 min |
-| image upload | 20 / 15 min |
-| service writes | 60 / hour |
-| checkout | 10 / 15 min |
+| All `/api` requests | 300 per minute |
+| Booking creation | 30 per 15 minutes |
+| Image uploads | 20 per 15 minutes |
+| Service changes | 60 per hour |
+| Checkout | 10 per 15 minutes |
 
-Responses carry `RateLimit-*` headers and `Retry-After` on 429.
+Limits are stored in memory, per process. Use a shared limiter if you run multiple instances.
 
-## Security notes
+## Testing
 
-- Identity comes only from verified JWTs + database state; blocked users are rejected per request.
-- `role` is `input: false` in Better Auth — profile updates accept only `name`, admin role changes go through direct adapter writes with a no-self-change guard.
-- Premium requires a premium plan **and** a valid future `subscriptionExpiresAt` (the frontend signup accepts `subscriptionPlan` as input, so expiry-less premium rows never bypass the free cap).
-- Input validation is explicit per route (bounds, allowlists, escaped regex search) — invalid input is a 400, never a DB validator 500.
-- Uploads are magic-byte validated (declared MIME is never trusted); webhook signatures are verified on the raw body before parsing.
-- CORS is pinned to `CLIENT_URL` (never `*`); `x-powered-by` disabled; custom security headers in `src/middleware/security.js`.
-- `better-auth` / `@better-auth/mongo-adapter` are pinned to `1.7.32` (patched for GHSA-q747-mqgr-4gh7, the phone-number claim advisory in <1.7.16).
-
-## Environment variables
-
-Source of truth: `src/config/env.js`. See `.env.example` for the annotated list.
-
-| Variable | Required | Notes |
-|---|---|---|
-| `MONGODB_URI` | yes | DB name is hardcoded to `mywedding` |
-| `BETTER_AUTH_SECRET` | yes | must match the frontend |
-| `BETTER_AUTH_URL` | no (default `http://localhost:3000`) | JWT issuer |
-| `CLIENT_URL` | in production | CORS origin, required when `NODE_ENV=production` |
-| `PORT` | no (default 8000) | |
-| `TRUST_PROXY` | no | proxy hops so rate limiting sees real client IPs |
-| `IMGBB_API_KEY` | no | uploads answer 503 without it |
-| `STRIPE_SECRET_KEY` | no | checkout/cancel answer 503 without it |
-| `STRIPE_WEBHOOK_SECRET` | no | webhook answers 503 without it |
-
-## API overview
-
-All routes return JSON. Errors are always `{ "error": { "status": <int>, "message": "<string>" } }`.
-
-### Public (no token)
-
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/` | service metadata |
-| GET | `/health` | DB ping → 200 / 503 |
-| GET | `/api/services` | approved + active only; `search`, `category`, `location`, `sort`, `limit` (max 100), `offset` |
-| GET | `/api/services/:id` | approved + active only |
-| GET | `/api/plans` | purchasable Stripe plan catalog |
-| POST | `/api/payments/webhook` | Stripe webhook — signature-verified, raw body |
-
-### Authenticated (Bearer JWT from the frontend)
-
-| Method | Path | Role |
-|---|---|---|
-| GET | `/api/me` | any |
-| GET/PATCH | `/api/profile` | any (PATCH accepts `name` only) |
-| PATCH | `/api/profile/image` | any |
-| POST | `/api/upload/image` | any |
-| GET/POST | `/api/services`, `/api/services/:id` (PATCH/DELETE) | vendor (own services) |
-| POST | `/api/services/:id/publish`, `/unpublish` | vendor, requires `approved: true` |
-| POST | `/api/services/:id/image` | vendor (own service) |
-| GET | `/api/services/:id/images` | any authenticated user |
-| GET | `/api/vendor/services` | vendor |
-| GET/POST | `/api/bookings` | customer (own bookings) |
-| GET | `/api/bookings/:id`, PATCH `/api/bookings/:id/cancel` | customer (own) |
-| GET | `/api/bookings/vendor` | vendor |
-| PATCH | `/api/bookings/:id/accept`, `/reject` | vendor (own service) |
-| GET | `/api/subscription` | any |
-| POST | `/api/subscription/cancel` | vendor with active premium |
-| POST | `/api/payments/checkout` | vendor |
-| GET | `/api/payments/transactions` | any (own rows) |
-| GET | `/api/dashboard/customer` | user+ |
-| GET | `/api/dashboard/vendor` | vendor+ |
-| GET | `/api/dashboard/admin` | admin |
-| GET | `/api/admin/services`, POST `/:id/approve`, `/:id/reject`, PATCH `/:id/status`, DELETE `/:id` | admin |
-| GET | `/api/admin/users`, GET `/:userId`, POST `/:userId/block`, `/:userId/unblock`, PATCH `/:userId` | admin |
-| GET | `/api/admin/transactions` | admin |
-
-### Behaviour notes
-
-- Booking statuses are lowercase `pending|accepted|rejected|cancelled`; legacy capitalized rows are still matched (`statusFilter`/`isBookingStatus` in `src/utils/bookings.js`).
-- A second pending booking for the same service + customer returns **409** (pre-check plus a partial unique index — both paths are intentional).
-- Free vendors are capped at 3 active services; `premium|business|enterprise` plans bypass the cap **only with a valid future `subscriptionExpiresAt`** — a premium plan name without an expiry is never premium.
-- Service lifecycle: created `{ approved: false, status: "pending" }` → admin approves → vendor publishes (`status: "active"`).
-- Premium is activated **only** by the verified Stripe webhook (`checkout.session.completed`, paid) — never by the checkout request itself.
-
-## Stripe setup (test mode)
-
-1. Put your test `STRIPE_SECRET_KEY` and the webhook endpoint secret `STRIPE_WEBHOOK_SECRET` in `.env`.
-2. Point a webhook at `POST http://localhost:8000/api/payments/webhook` with events: `checkout.session.completed`, `checkout.session.async_payment_failed`, `invoice.payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted`.
-3. For local development use the Stripe CLI: `stripe listen --forward-to localhost:8000/api/payments/webhook`.
-
-Webhook processing is idempotent: event ids are recorded in `stripe_events` (30-day TTL), duplicate deliveries are acked without reprocessing, and handlers update by unique keys (`stripeSessionId`, sparse-unique `stripeSubscriptionId`).
-
-### Testing payments without live credentials
-
-The automated suite already exercises the full webhook lifecycle offline (`test/integration/payments.test.js`): signatures are computed locally, and activation / renewal / downgrade / idempotency / signature-rejection are asserted against an in-memory database — no Stripe account needed.
-
-To verify the real Stripe flow end-to-end:
-
-1. Create a Stripe account → Developers → API keys → copy a **test** secret key (`sk_test_...`) into `.env`.
-2. `stripe listen --forward-to localhost:8000/api/payments/webhook` (Stripe CLI) and copy the printed `whsec_...` into `STRIPE_WEBHOOK_SECRET`.
-3. `npm run dev`, sign in on the frontend as a vendor, and start checkout with card `4242 4242 4242 4242`, any future expiry, any CVC.
-4. After the redirect, confirm: `GET /api/subscription` reports `premium: true`, a `succeeded` row exists in `/api/payments/transactions`, and the free-plan 3-service cap is lifted.
-5. Cancel from the Stripe dashboard (test mode) → the `customer.subscription.deleted` webhook downgrades the vendor back to `free`.
-
-Never use live keys (`sk_live_...`) outside a real deployment, and never commit `.env`.
-
-## Project layout
-
-```
-index.js                 boot: createApp → connect → ensureCollections/Indexes → listen
-src/app.js               middleware + route wiring (order matters, see AGENTS.md)
-src/config/              env validation, Mongo client
-src/auth/                Better Auth instance (verification only), roles
-src/db/                  $jsonSchema validators + indexes (collMod-synced on boot)
-src/middleware/          authenticate, authorize, rate limits, security headers, errors
-src/payments/            plans, Stripe client, subscription state, webhook handlers
-src/routes/              one file per feature area
-src/utils/               shared helpers (services, bookings, imgbb)
-test/                    node:test suite (unit + integration, offline)
+```bash
+npm test
 ```
 
-## Deployment checklist
+Tests use an in-memory MongoDB and locally generated Stripe signatures, so no real accounts are needed. The first run downloads a MongoDB binary (7.0.16) and needs internet access.
 
-1. `NODE_ENV=production` and a real `CLIENT_URL` (startup fails without it).
-2. `TRUST_PROXY` set to the number of proxy hops in front of the app.
-3. Real `MONGODB_URI`, matching `BETTER_AUTH_SECRET`/`BETTER_AUTH_URL`.
-4. Stripe keys + live webhook endpoint (verify signature secret matches).
-5. `IMGBB_API_KEY` for uploads.
-6. `npm test` passes; `npm start` boots and `/health` returns 200.
+## Project structure
+
+```
+local.js            startup: connect, set up collections, listen
+src/
+├── app.js          middleware and route wiring
+├── auth/           Better Auth verification and roles
+├── config/         environment and database client
+├── db/             collections, validators, indexes
+├── middleware/     auth, rate limits, uploads, errors, security
+├── payments/       plans, Stripe, subscriptions, webhooks
+├── routes/         one file per feature
+└── utils/          shared helpers
+test/               unit and integration tests
+```
+
+Route order in `src/app.js` matters: the Stripe webhook must come before the JSON parser, public routes before authentication, and vendor booking routes before `/api/bookings/:id`.
+
+## Deployment
+
+**Checklist**
+
+- Set `NODE_ENV=production` and `CLIENT_URL`
+- Use the same `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` as the frontend
+- Set `TRUST_PROXY` to match your proxy setup
+- Configure the production Stripe webhook and `IMGBB_API_KEY`
+- Confirm `/health` returns `200`
+
+**Long-running host** (VPS, Render, Railway and similar): run `npm start`.
+
+**Vercel:** `src/app.js` exports the Express app, but does not create collections or indexes. Run `npm start` once against the production database first. Note that `vercel.json` currently refers to `api/index.js`, which is not in this repository; check this before deploying.
 
 ## Troubleshooting
 
-| Symptom | Cause / fix |
+| Problem | Cause or fix |
 |---|---|
-| `Missing required environment variable: ...` at boot | Fill in `.env` (copy from `.env.example`) |
-| Startup hangs then fails | MongoDB unreachable — `connect()` pings and fails fast; there is no offline mode |
-| 401 on every request | `BETTER_AUTH_SECRET`/`BETTER_AUTH_URL` don't match the frontend's, or the token expired |
-| 503 on upload/checkout/webhook | `IMGBB_API_KEY` / `STRIPE_*` not configured — intentional controlled failure |
-| 429 responses in development | In-memory rate limits reset on restart; raise `TRUST_PROXY` behind a proxy so buckets key on real IPs |
-| Webhook returns 400 `Invalid webhook signature` | `STRIPE_WEBHOOK_SECRET` differs from the endpoint secret Stripe signs with |
-| Tests fail launching mongod | `mongodb-memory-server` pins mongod 7.0.16 (`test/helpers/setEnv.js`); some newer binaries crash without latest VC++ redistributables |
-
-## License
-
-UNLICENSED — private project.
+| `Missing required environment variable` | Fill in `.env` |
+| Startup fails | MongoDB is unreachable |
+| Every protected request returns `401` | Secret or auth URL differs from the frontend, or the token expired |
+| `403` on publish | Service is not approved, or the free limit is reached |
+| `503` on upload or payment | The related ImgBB or Stripe variable is missing |
+| `Invalid webhook signature` | `STRIPE_WEBHOOK_SECRET` does not match the endpoint |

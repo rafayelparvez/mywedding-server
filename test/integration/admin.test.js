@@ -429,3 +429,54 @@ test("admin service moderation: approve, status change and delete", async () => 
   const stillThere = await ctx.db.collection("services").findOne({ _id: activeServiceId });
   assert.ok(stillThere);
 });
+
+test("admin service rejection flips approval and gates publishing", async () => {
+  const created = await ctx.db.collection("services").insertOne({
+    _id: new ObjectId(),
+    vendorId: vendor.id,
+    serviceName: "Rejectable Wedding Service",
+    category: "photography",
+    description: "desc",
+    price: 700,
+    approved: false,
+    status: "pending",
+    createdAt: new Date(),
+    images: [],
+  });
+  const id = created.insertedId;
+
+  const asCustomer = await api(ctx.baseUrl, `/api/admin/services/${id}/reject`, {
+    method: "POST",
+    token: tokens.customer1,
+  });
+  assert.equal(asCustomer.status, 403);
+
+  const unknown = await api(ctx.baseUrl, "/api/admin/services/000000000000000000000000/reject", {
+    method: "POST",
+    token: tokens.admin,
+  });
+  assert.equal(unknown.status, 404);
+
+  const rejected = await api(ctx.baseUrl, `/api/admin/services/${id}/reject`, {
+    method: "POST",
+    token: tokens.admin,
+  });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.approved, false);
+
+  // A rejected (unapproved) service can never be published by its vendor.
+  const publish = await api(ctx.baseUrl, `/api/services/${id}/publish`, {
+    method: "POST",
+    token: tokens.vendor,
+  });
+  assert.equal(publish.status, 403);
+  assert.equal(publish.data.error.message, "Admin approval is required before publishing");
+
+  // Re-approval restores the publish flow.
+  const approve = await api(ctx.baseUrl, `/api/admin/services/${id}/approve`, {
+    method: "POST",
+    token: tokens.admin,
+  });
+  assert.equal(approve.status, 200);
+  assert.equal(approve.data.approved, true);
+});

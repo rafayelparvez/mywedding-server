@@ -409,3 +409,50 @@ test("generic upload endpoint answers 503 without ImgBB configured", async () =>
   assert.equal(res.status, 503);
   assert.equal(res.data.error.status, 503);
 });
+
+test("public services list validates query parameters (400, never 500)", async () => {
+  // Wires parsePublicOptions' { error } result to the HTTP 400 response.
+  for (const query of ["limit=0", "limit=101", "offset=-1", "sortBy=vendorId", "sortOrder=up", "category="]) {
+    const res = await api(ctx.baseUrl, `/api/services?${query}`);
+    assert.equal(res.status, 400, query);
+    assert.equal(res.data.error.status, 400, query);
+  }
+
+  // Malformed ids on the public detail route are 404, not 500.
+  const malformed = await api(ctx.baseUrl, "/api/services/not-an-id");
+  assert.equal(malformed.status, 404);
+
+  // A valid query still works after the rejections above.
+  const ok = await api(ctx.baseUrl, "/api/services?limit=1");
+  assert.equal(ok.status, 200);
+  assert.ok(ok.data.services.length <= 1);
+});
+
+test("an expired premium plan falls back to the free active-service cap", async () => {
+  // vendor2 published 4 active services while premium (earlier test) — the
+  // cap must kick back in the moment the expiry is in the past.
+  await ctx.db
+    .collection("user")
+    .updateOne({ _id: vendor2._id }, { $set: { subscriptionExpiresAt: new Date(Date.now() - 60_000) } });
+  tokens.vendor2 = await ctx.signToken(vendor2.id);
+
+  const created = await createService(tokens.vendor2, { serviceName: uniqueName() });
+  assert.equal(created.status, 201);
+  await approve(created.data._id);
+
+  const refused = await api(ctx.baseUrl, `/api/services/${created.data._id}/publish`, {
+    method: "POST",
+    token: tokens.vendor2,
+  });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.data.error.message, "Free vendors can have at most 3 active services");
+
+  // The admin activation path enforces the same cap for the expired vendor.
+  const adminRefused = await api(ctx.baseUrl, `/api/admin/services/${created.data._id}/status`, {
+    method: "PATCH",
+    token: tokens.admin,
+    body: { status: "active" },
+  });
+  assert.equal(adminRefused.status, 403);
+  assert.equal(adminRefused.data.error.message, "Free vendors can have at most 3 active services");
+});

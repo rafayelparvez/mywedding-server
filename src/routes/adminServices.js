@@ -11,6 +11,7 @@ import {
   isNonEmptyString,
   isPremiumVendor,
   notFound,
+  withVendorNames,
 } from "../utils/services.js";
 
 const SORT_FIELDS = ["price", "createdAt"];
@@ -80,7 +81,7 @@ export function adminServicesRoutes(app) {
         .limit(options.limit)
         .toArray();
       const total = await services.countDocuments(options.where);
-      res.status(200).json({ services: list, total });
+      res.status(200).json({ services: await withVendorNames(list), total });
     } catch (err) {
       next(err);
     }
@@ -93,7 +94,7 @@ export function adminServicesRoutes(app) {
       if (!service) return notFound(res);
       await services.updateOne({ _id: service._id }, { $set: { approved: true } });
       const updated = await findServiceById(req.params.id);
-      res.status(200).json(updated);
+      res.status(200).json(await withVendorNames(updated));
     } catch (err) {
       next(err);
     }
@@ -106,7 +107,7 @@ export function adminServicesRoutes(app) {
       if (!service) return notFound(res);
       await services.updateOne({ _id: service._id }, { $set: { approved: false } });
       const updated = await findServiceById(req.params.id);
-      res.status(200).json(updated);
+      res.status(200).json(await withVendorNames(updated));
     } catch (err) {
       next(err);
     }
@@ -149,7 +150,7 @@ export function adminServicesRoutes(app) {
       }
 
       const updated = await findServiceById(req.params.id);
-      res.status(200).json(updated);
+      res.status(200).json(await withVendorNames(updated));
     } catch (err) {
       next(err);
     }

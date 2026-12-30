@@ -302,3 +302,61 @@ test("legacy capitalized statuses are matched by the status filter", async () =>
   const vendorAll = await api(ctx.baseUrl, "/api/bookings/vendor?status=all", { token: tokens.vendor2 });
   assert.ok(vendorAll.data.bookings.some((b) => b.status === "Pending"));
 });
+
+test("the owning vendor can reject a pending booking; transitions are guarded", async () => {
+  // Fresh pending booking (the earlier one was accepted above).
+  const created = await createBooking(tokens.customer1);
+  assert.equal(created.status, 201);
+  const id = created.data._id;
+
+  // Anonymous, foreign and malformed-id attempts never reach the transition.
+  assert.equal(
+    (await api(ctx.baseUrl, `/api/bookings/${id}/reject`, { method: "PATCH" })).status,
+    401
+  );
+  const foreign = await api(ctx.baseUrl, `/api/bookings/${id}/reject`, {
+    method: "PATCH",
+    token: tokens.vendor2,
+  });
+  assert.equal(foreign.status, 403);
+  const malformed = await api(ctx.baseUrl, "/api/bookings/not-an-id/reject", {
+    method: "PATCH",
+    token: tokens.vendor,
+  });
+  assert.equal(malformed.status, 404);
+  const unknown = await api(ctx.baseUrl, "/api/bookings/000000000000000000000000/reject", {
+    method: "PATCH",
+    token: tokens.vendor,
+  });
+  assert.equal(unknown.status, 404);
+
+  const reject = await api(ctx.baseUrl, `/api/bookings/${id}/reject`, {
+    method: "PATCH",
+    token: tokens.vendor,
+  });
+  assert.equal(reject.status, 200);
+  assert.equal(reject.data.status, "rejected");
+  assert.ok(reject.data.respondedAt);
+
+  // A rejected booking cannot be re-decided nor cancelled by the customer.
+  const again = await api(ctx.baseUrl, `/api/bookings/${id}/reject`, {
+    method: "PATCH",
+    token: tokens.vendor,
+  });
+  assert.equal(again.status, 400);
+  assert.equal(again.data.error.message, "Only pending requests can be accepted or rejected");
+
+  const cancel = await api(ctx.baseUrl, `/api/bookings/${id}/cancel`, {
+    method: "PATCH",
+    token: tokens.customer1,
+  });
+  assert.equal(cancel.status, 400);
+
+  // It appears in the vendor's rejected view, not in the default pending view.
+  const rejectedList = await api(ctx.baseUrl, "/api/bookings/vendor?status=rejected", {
+    token: tokens.vendor,
+  });
+  assert.ok(rejectedList.data.bookings.some((b) => b._id === id));
+  const pendingList = await api(ctx.baseUrl, "/api/bookings/vendor", { token: tokens.vendor });
+  assert.ok(!pendingList.data.bookings.some((b) => b._id === id));
+});

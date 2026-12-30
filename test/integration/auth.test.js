@@ -124,3 +124,45 @@ test("profile updates accept only the name field", async () => {
     body: { name: "Alice" },
   });
 });
+
+test("profile image updates require auth, a valid file and configured ImgBB", async () => {
+  const anon = await api(ctx.baseUrl, "/api/profile/image", { method: "PATCH", body: new FormData() });
+  assert.equal(anon.status, 401);
+
+  const noFile = await api(ctx.baseUrl, "/api/profile/image", {
+    method: "PATCH",
+    token: userToken,
+    body: new FormData(),
+  });
+  assert.equal(noFile.status, 400);
+  assert.equal(noFile.data.error.message, "No image file provided");
+
+  // The declared MIME type is validated by multer before any upload attempt.
+  const badType = new FormData();
+  badType.append("image", new Blob(["<html>"], { type: "text/html" }), "evil.html");
+  const rejected = await api(ctx.baseUrl, "/api/profile/image", {
+    method: "PATCH",
+    token: userToken,
+    body: badType,
+  });
+  assert.equal(rejected.status, 400);
+
+  // ImgBB is unconfigured in tests → controlled 503, no network call, and
+  // the stored image is untouched.
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(64, 1),
+  ]);
+  const form = new FormData();
+  form.append("image", new Blob([png], { type: "image/png" }), "avatar.png");
+  const upload = await api(ctx.baseUrl, "/api/profile/image", {
+    method: "PATCH",
+    token: userToken,
+    body: form,
+  });
+  assert.equal(upload.status, 503);
+  assert.equal(upload.data.error.message, "Image uploads are not configured on the server");
+
+  const record = await ctx.db.collection("user").findOne({ _id: user._id });
+  assert.equal(record.image, undefined, "a failed upload must not modify the stored image");
+});

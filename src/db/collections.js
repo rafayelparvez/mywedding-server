@@ -118,8 +118,12 @@ export async function ensureCollections() {
     }),
   ]);
   // Existing databases keep their original validators — sync the ones whose
-  // schema changed (transactions gained the "failed" status).
-  await syncValidator("transactions", transactionsSchema);
+  // schema changed (transactions gained the "failed" status; bookings gained
+  // the "accepted"/"rejected" statuses and "respondedAt").
+  await Promise.all([
+    syncValidator("transactions", transactionsSchema),
+    syncValidator("bookings", bookingsSchema),
+  ]);
 }
 
 /** Creates the business indexes (idempotent). */

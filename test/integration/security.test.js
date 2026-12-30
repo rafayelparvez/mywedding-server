@@ -51,3 +51,45 @@ test("unknown API paths return the JSON error envelope", async () => {
   assert.equal(res.data.error.status, 404);
   assert.equal(typeof res.data.error.message, "string");
 });
+
+test("GET / answers with a JSON greeting", async () => {
+  const res = await api(ctx.baseUrl, "/");
+  assert.equal(res.status, 200);
+  assert.equal(res.data.message, "Server running successfully");
+});
+
+test("CORS is pinned to CLIENT_URL (never a wildcard)", async () => {
+  // `cors({ origin: CLIENT_URL })` uses a fixed origin: every response carries
+  // exactly CLIENT_URL in Access-Control-Allow-Origin. The security invariant
+  // is that the header NEVER becomes `*` and NEVER reflects a foreign origin
+  // (a browser denies cross-origin reads unless the header matches the
+  // requesting origin, so a foreign site gets no readable response).
+  const allowed = await fetch(`${ctx.baseUrl}/health`, {
+    headers: { Origin: "http://localhost:3000" },
+  });
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.headers.get("access-control-allow-origin"), "http://localhost:3000");
+  assert.equal(allowed.headers.get("access-control-allow-credentials"), "true");
+  await allowed.text();
+
+  // A foreign origin never sees its own origin reflected, and no wildcard.
+  const denied = await fetch(`${ctx.baseUrl}/health`, { headers: { Origin: "https://evil.example" } });
+  assert.equal(denied.status, 200);
+  const deniedAcao = denied.headers.get("access-control-allow-origin");
+  assert.notEqual(deniedAcao, "https://evil.example", "must not reflect the foreign origin");
+  assert.notEqual(deniedAcao, "*", "must never be a wildcard");
+  await denied.text();
+
+  // Preflight from a foreign origin is answered without a usable CORS grant.
+  const preflight = await fetch(`${ctx.baseUrl}/api/services`, {
+    method: "OPTIONS",
+    headers: {
+      Origin: "https://evil.example",
+      "Access-Control-Request-Method": "POST",
+    },
+  });
+  const preflightAcao = preflight.headers.get("access-control-allow-origin");
+  assert.notEqual(preflightAcao, "https://evil.example");
+  assert.notEqual(preflightAcao, "*");
+  await preflight.text();
+});

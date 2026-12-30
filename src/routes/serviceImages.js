@@ -1,5 +1,5 @@
 import { services } from '../db/collections.js';
-import { findServiceById, MAX_SERVICE_IMAGES, badRequest, forbidden, notFound } from '../utils/services.js';
+import { findServiceById, MAX_SERVICE_IMAGES, badRequest, forbidden, notFound, withVendorNames } from '../utils/services.js';
 import { requireVendor } from '../middleware/authorize.js';
 import { uploadSingleImage } from '../middleware/upload.js';
 import { imageUploadLimiter } from '../middleware/rateLimit.js';
@@ -60,7 +60,7 @@ export function serviceImageRoutes(app) {
       }
 
       const updatedService = await findServiceById(id);
-      res.status(200).json({ image: hostedUrl, service: updatedService });
+      res.status(200).json({ image: hostedUrl, service: await withVendorNames(updatedService) });
     } catch (err) {
       next(err);
     }

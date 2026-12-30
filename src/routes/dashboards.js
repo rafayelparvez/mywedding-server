@@ -3,6 +3,7 @@ import { requireAdmin, requireUser, requireVendor } from "../middleware/authoriz
 import { bookings, services, transactions } from "../db/collections.js";
 import { subscriptionInfo } from "../payments/subscriptions.js";
 import { statusFilter } from "../utils/bookings.js";
+import { withVendorNames } from "../utils/services.js";
 
 /**
  * Role-specific dashboards. Every number is computed from real database
@@ -178,7 +179,7 @@ export function dashboardsRoutes(app) {
         },
         recent: {
           users: recentUsers,
-          services: recentServices,
+          services: await withVendorNames(recentServices),
           bookings: recentBookings,
           transactions: recentTransactions,
         },

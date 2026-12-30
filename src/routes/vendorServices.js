@@ -16,6 +16,8 @@ import {
   isSafeImageReference,
   isNonNegativeNumber,
   notFound,
+  vendorNameFromUser,
+  withVendorNames,
 } from "../utils/services.js";
 
 const fieldErrors = {
@@ -74,6 +76,7 @@ export function vendorServicesRoutes(app) {
       const doc = {
         _id: new ObjectId(),
         vendorId: req.user.id,
+        vendorName: vendorNameFromUser(req.user),
         serviceName: validated.serviceName,
         category: validated.category,
         description: validated.description,
@@ -96,7 +99,7 @@ export function vendorServicesRoutes(app) {
   app.get("/api/vendor/services", requireVendor, async (req, res, next) => {
     try {
       const list = await services.find({ vendorId: req.user.id }).sort({ createdAt: -1 }).toArray();
-      res.status(200).json({ services: list });
+      res.status(200).json({ services: await withVendorNames(list) });
     } catch (err) {
       next(err);
     }
@@ -121,7 +124,7 @@ export function vendorServicesRoutes(app) {
 
       await services.updateOne({ _id: service._id }, { $set: validated });
       const updated = await findServiceById(req.params.id);
-      res.status(200).json(updated);
+      res.status(200).json(await withVendorNames(updated));
     } catch (err) {
       next(err);
     }
@@ -160,7 +163,7 @@ export function vendorServicesRoutes(app) {
       });
       if (outcome.error) return forbidden(res, outcome.error);
       const updated = await findServiceById(req.params.id);
-      res.status(200).json(updated);
+      res.status(200).json(await withVendorNames(updated));
     } catch (err) {
       next(err);
     }
@@ -173,7 +176,7 @@ export function vendorServicesRoutes(app) {
       if (!service || service.vendorId !== req.user.id) return notFound(res);
       await services.updateOne({ _id: service._id }, { $set: { status: "inactive" } });
       const updated = await findServiceById(req.params.id);
-      res.status(200).json(updated);
+      res.status(200).json(await withVendorNames(updated));
     } catch (err) {
       next(err);
     }

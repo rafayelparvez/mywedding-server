@@ -1,5 +1,5 @@
 import { services } from "../db/collections.js";
-import { badRequest, findServiceById, isNonEmptyString, notFound } from "../utils/services.js";
+import { badRequest, findServiceById, isNonEmptyString, notFound, withVendorNames } from "../utils/services.js";
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -77,7 +77,7 @@ export function publicServicesRoutes(app) {
         .limit(options.limit)
         .toArray();
       const total = await services.countDocuments(options.where);
-      res.status(200).json({ services: list, total });
+      res.status(200).json({ services: await withVendorNames(list), total });
     } catch (err) {
       next(err);
     }
@@ -90,7 +90,7 @@ export function publicServicesRoutes(app) {
       if (!service || service.approved !== true || service.status !== "active") {
         return notFound(res);
       }
-      res.status(200).json(service);
+      res.status(200).json(await withVendorNames(service));
     } catch (err) {
       next(err);
     }

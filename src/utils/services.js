@@ -116,3 +116,46 @@ export async function getUserById(userId) {
     return null;
   }
 }
+
+/** Display name stored on services: the vendor's account name (email fallback). */
+export function vendorNameFromUser(user) {
+  const name = typeof user?.name === "string" ? user.name.trim() : "";
+  if (name) return name;
+  const email = typeof user?.email === "string" ? user.email.trim() : "";
+  return email || "Vendor";
+}
+
+/**
+ * Ensures service documents expose the current account name as `vendorName`.
+ * Existing services created before vendorName was stored are enriched on read,
+ * and profile name changes are reflected without rewriting every service.
+ */
+export async function withVendorNames(serviceOrServices) {
+  const isArray = Array.isArray(serviceOrServices);
+  const list = isArray ? serviceOrServices : serviceOrServices ? [serviceOrServices] : [];
+  const vendorIds = [
+    ...new Set(
+      list
+        .map((service) => (typeof service?.vendorId === "string" ? service.vendorId : ""))
+        .filter(Boolean)
+    ),
+  ];
+
+  const names = new Map();
+  if (vendorIds.length > 0) {
+    await Promise.all(
+      vendorIds.map(async (vendorId) => {
+        const user = await getUserById(vendorId);
+        if (user) names.set(vendorId, vendorNameFromUser(user));
+      })
+    );
+  }
+
+  const enriched = list.map((service) => {
+    if (!service) return service;
+    const resolved = names.get(service.vendorId);
+    return resolved ? { ...service, vendorName: resolved } : service;
+  });
+
+  return isArray ? enriched : enriched[0] ?? serviceOrServices;
+}

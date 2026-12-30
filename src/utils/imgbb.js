@@ -97,14 +97,19 @@ export async function uploadImage(imageBuffer, mimeType) {
     throw new ImageUploadError("Image uploads are not configured on the server", 503);
   }
 
-  const response = await fetch("https://api.imgbb.com/1/upload", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      key: apiKey,
-      image: imageBuffer.toString("base64"),
-    }),
-  });
+  // ImgBB expects the API key as a query parameter and the image as a
+  // multipart/form-data field (JSON bodies are not parsed and are rejected
+  // with "Invalid API v1 key").
+  const formData = new FormData();
+  formData.append("image", imageBuffer.toString("base64"));
+
+  const response = await fetch(
+    `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      body: formData,
+    }
+  );
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => "");

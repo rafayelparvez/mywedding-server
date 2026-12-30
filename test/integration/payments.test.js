@@ -100,6 +100,38 @@ test("GET /api/subscription reports trusted DB state", async () => {
   assert.ok(premium.data.subscription.expiresAt);
 });
 
+test("an expired premium subscription reports expired and unblocks checkout", async () => {
+  const expired = await ctx.createUser({ role: "vendor", name: "Expired Vendor" });
+  await ctx.db.collection("user").updateOne(
+    { _id: expired._id },
+    { $set: { subscriptionPlan: "premium", subscriptionExpiresAt: new Date(Date.now() - 60_000) } }
+  );
+  const token = await ctx.signToken(expired.id);
+
+  const info = await api(ctx.baseUrl, "/api/subscription", { token });
+  assert.equal(info.status, 200);
+  assert.equal(info.data.subscription.plan, "premium");
+  assert.equal(info.data.subscription.premium, false, "a past expiry is never premium");
+  assert.equal(info.data.subscription.status, "expired");
+  assert.equal(info.data.subscription.maxActiveServices, 3, "the free cap applies again");
+  assert.ok(new Date(info.data.subscription.expiresAt) < new Date());
+
+  // No longer premium → there is nothing to cancel at Stripe.
+  const cancel = await api(ctx.baseUrl, "/api/subscription/cancel", { method: "POST", token });
+  assert.equal(cancel.status, 409);
+  assert.equal(cancel.data.error.message, "You do not have an active Premium subscription");
+
+  // The 409 "already premium" guard must NOT fire for an expired plan: the
+  // request reaches the Stripe-configuration check (503, key unset in tests).
+  const checkout = await api(ctx.baseUrl, "/api/payments/checkout", {
+    method: "POST",
+    token,
+    body: { plan: "premium" },
+  });
+  assert.equal(checkout.status, 503);
+  assert.equal(checkout.data.error.message, "Payments are not configured on the server");
+});
+
 test("POST /api/payments/checkout validates role, plan and configuration", async () => {
   const anon = await api(ctx.baseUrl, "/api/payments/checkout", { method: "POST", body: { plan: "premium" } });
   assert.equal(anon.status, 401);

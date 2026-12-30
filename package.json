@@ -14,11 +14,11 @@
   "version": "1.0.0",
   "description": "",
   "main": "index.js",
-  "scripts": {
-    "start": "node index.js",
-    "dev": "node --watch index.js",
-    "test": "node --experimental-test-module-mocks --test \"test/**/*.test.js\""
-  },
+"scripts": {
+  "start": "node server.js",
+  "dev": "node --watch server.js",
+  "test": "node --experimental-test-module-mocks --test \"test/**/*.test.js\""
+},
   "keywords": [],
   "type": "module",
   "devDependencies": {

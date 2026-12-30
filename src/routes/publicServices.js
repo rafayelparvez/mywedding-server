@@ -3,6 +3,9 @@ import { badRequest, findServiceById, isNonEmptyString, notFound, withVendorName
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+const MAX_SEARCH_LENGTH = 100;
+const MAX_CATEGORY_LENGTH = 100;
+const MAX_LOCATION_LENGTH = 200;
 const SORT_FIELDS = ["price", "createdAt"];
 
 function escapeRegExp(value) {
@@ -18,11 +21,15 @@ export function parsePublicOptions(query) {
   if (query.search !== undefined && typeof query.search !== "string") {
     return { error: "search must be a string" };
   }
-  if (query.category !== undefined && !isNonEmptyString(query.category)) {
-    return { error: "category must be a non-empty string" };
+  if (query.category !== undefined) {
+    if (!isNonEmptyString(query.category) || query.category.trim().length > MAX_CATEGORY_LENGTH) {
+      return { error: `category must be a non-empty string of at most ${MAX_CATEGORY_LENGTH} characters` };
+    }
   }
-  if (query.location !== undefined && !isNonEmptyString(query.location)) {
-    return { error: "location must be a non-empty string" };
+  if (query.location !== undefined) {
+    if (!isNonEmptyString(query.location) || query.location.trim().length > MAX_LOCATION_LENGTH) {
+      return { error: `location must be a non-empty string of at most ${MAX_LOCATION_LENGTH} characters` };
+    }
   }
   if (query.sortBy !== undefined && !SORT_FIELDS.includes(query.sortBy)) {
     return { error: `sortBy must be one of: ${SORT_FIELDS.join(", ")}` };
@@ -49,6 +56,9 @@ export function parsePublicOptions(query) {
   // Only approved and active services are public.
   const where = { approved: true, status: "active" };
   const search = (query.search ?? "").trim();
+  if (search.length > MAX_SEARCH_LENGTH) {
+    return { error: `search must be at most ${MAX_SEARCH_LENGTH} characters` };
+  }
   if (search) {
     const re = new RegExp(escapeRegExp(search), "i");
     where.$or = [

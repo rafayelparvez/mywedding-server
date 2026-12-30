@@ -10,6 +10,7 @@ import {
   isPremiumVendor,
   isSafeImageReference,
   toObjectId,
+  vendorNameFromUser,
 } from "../../src/utils/services.js";
 
 test("toObjectId accepts 24-hex ids and rejects everything else", () => {
@@ -30,6 +31,8 @@ test("string bounds helpers", () => {
   assert.equal(isBoundedString("abc", 3), true);
   assert.equal(isBoundedString("abcd", 3), false);
   assert.equal(isBoundedString("  ", 3), false);
+  // Raw length is bounded (stored untrimmed; Mongo validator counts raw chars).
+  assert.equal(isBoundedString("  a  ", 3), false);
   assert.equal(isNonNegativeNumber(0), true);
   assert.equal(isNonNegativeNumber(-1), false);
   assert.equal(isNonNegativeNumber("5"), false);
@@ -41,6 +44,8 @@ test("isSafeImageReference blocks executable payloads", () => {
   assert.equal(isSafeImageReference("http://example.com/a.png"), true);
   assert.equal(isSafeImageReference("/images/a.png"), true);
   assert.equal(isSafeImageReference("//evil.com/a.png"), false);
+  assert.equal(isSafeImageReference("/\\evil.com/a.png"), false);
+  assert.equal(isSafeImageReference("/images/\na.png"), false);
   assert.equal(isSafeImageReference("javascript:alert(1)"), false);
   assert.equal(isSafeImageReference("data:text/html,<script>"), false);
   assert.equal(isSafeImageReference("data:image/svg+xml;base64,PHN2Zz4="), false);
@@ -48,6 +53,13 @@ test("isSafeImageReference blocks executable payloads", () => {
   assert.equal(isSafeImageReference(""), false);
   assert.equal(isSafeImageReference(null), false);
   assert.equal(isSafeImageReference("x".repeat(2_100_000)), false);
+});
+
+test("vendorNameFromUser never exposes the account email", () => {
+  assert.equal(vendorNameFromUser({ name: " Alice ", email: "alice@example.test" }), "Alice");
+  assert.equal(vendorNameFromUser({ name: "", email: "secret@example.test" }), "Vendor");
+  assert.equal(vendorNameFromUser({ email: "secret@example.test" }), "Vendor");
+  assert.equal(vendorNameFromUser(null), "Vendor");
 });
 
 test("isPremiumVendor requires a premium plan and a future expiry", () => {

@@ -340,9 +340,35 @@ test("service image endpoints enforce auth, ownership and configuration", async 
   const anon = await api(ctx.baseUrl, `/api/services/${id}/images`);
   assert.equal(anon.status, 401);
 
+  // The service is still pending: ordinary customers must not be able to read
+  // hidden service images, while the owning vendor and admins can.
   const asCustomer = await api(ctx.baseUrl, `/api/services/${id}/images`, { token: tokens.customer });
-  assert.equal(asCustomer.status, 200);
-  assert.deepEqual(asCustomer.data, { images: [] });
+  assert.equal(asCustomer.status, 404);
+
+  const asOwner = await api(ctx.baseUrl, `/api/services/${id}/images`, { token: tokens.vendor });
+  assert.equal(asOwner.status, 200);
+  assert.deepEqual(asOwner.data, { images: [] });
+
+  const asAdmin = await api(ctx.baseUrl, `/api/services/${id}/images`, { token: tokens.admin });
+  assert.equal(asAdmin.status, 200);
+
+  // Public (approved + active) service images are readable by any auth user.
+  const publicSvc = await ctx.db.collection("services").insertOne({
+    vendorId: vendor.id,
+    serviceName: uniqueName(),
+    category: "photography",
+    description: "public",
+    price: 100,
+    approved: true,
+    status: "active",
+    images: ["https://cdn.example/public.png"],
+    createdAt: new Date(),
+  });
+  const publicImages = await api(ctx.baseUrl, `/api/services/${publicSvc.insertedId}/images`, {
+    token: tokens.customer,
+  });
+  assert.equal(publicImages.status, 200);
+  assert.deepEqual(publicImages.data, { images: ["https://cdn.example/public.png"] });
 
   // Upload: role check runs before multipart parsing.
   const wrongRole = await api(ctx.baseUrl, `/api/services/${id}/image`, {

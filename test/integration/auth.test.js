@@ -112,8 +112,17 @@ test("profile updates accept only the name field", async () => {
     assert.equal(res.status, 400, JSON.stringify(attempt));
   }
 
-  // Nothing above changed the stored role/plan.
+  // Profile names are bounded (avoids unbounded stored text / oversized payloads).
+  const tooLong = await api(ctx.baseUrl, "/api/profile", {
+    method: "PATCH",
+    token: userToken,
+    body: { name: "x".repeat(101) },
+  });
+  assert.equal(tooLong.status, 400);
   const record = await ctx.db.collection("user").findOne({ _id: user._id });
+  assert.equal(record.name, "Alice Updated");
+
+  // Nothing above changed the stored role/plan.
   assert.equal(record.role, "user");
   assert.notEqual(record.subscriptionPlan, "premium");
 

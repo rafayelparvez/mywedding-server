@@ -343,6 +343,32 @@ test("replaying the same event id is a no-op (idempotency)", async () => {
   assert.notEqual(new Date(afterFirst.subscriptionExpiresAt).getTime(), beforeExpiry);
 });
 
+test("a paid session whose amount does not match the plan never activates Premium", async () => {
+  const underpaid = await ctx.createUser({ role: "vendor", name: "Underpaid Vendor" });
+  const sessionId = `cs_${randomUUID()}`;
+  const payload = stripeEvent("checkout.session.completed", {
+    id: sessionId,
+    object: "checkout.session",
+    mode: "subscription",
+    payment_status: "paid",
+    // Claims the enterprise plan but only paid the premium price.
+    amount_total: 2900,
+    currency: "usd",
+    metadata: { vendorId: underpaid.id, plan: "enterprise" },
+    subscription: `sub_${randomUUID()}`,
+  });
+
+  const res = await postWebhook(payload, signPayload(payload));
+  assert.equal(res.status, 200);
+
+  const user = await getUser(underpaid._id);
+  assert.notEqual(user.subscriptionPlan, "enterprise");
+  assert.equal(user.subscriptionExpiresAt, undefined);
+
+  const tx = await ctx.db.collection("transactions").findOne({ stripeSessionId: sessionId });
+  assert.equal(tx.status, "pending");
+});
+
 test("an unpaid checkout session never activates Premium", async () => {
   const sessionId = `cs_${randomUUID()}`;
   const payload = stripeEvent("checkout.session.completed", {
@@ -522,7 +548,7 @@ test("premium activation grants the active-service cap bypass end to end", async
     object: "checkout.session",
     mode: "subscription",
     payment_status: "paid",
-    amount_total: 2900,
+    amount_total: 14900,
     currency: "usd",
     metadata: { vendorId: vendor.id, plan: "enterprise" },
     subscription: `sub_${randomUUID()}`,

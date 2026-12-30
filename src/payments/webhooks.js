@@ -78,7 +78,22 @@ async function handleCheckoutCompleted(session) {
     return;
   }
 
-  const paid = session.payment_status === "paid";
+  // Defense in depth: only activate when the verified session actually paid
+  // this plan's price in this plan's currency — a session with mismatched
+  // metadata/amount must never grant a higher tier than was paid for.
+  const amountMatches =
+    typeof session.amount_total === "number" && session.amount_total === plan.amount;
+  const currencyMatches =
+    typeof session.currency === "string" &&
+    session.currency.toLowerCase() === plan.currency.toLowerCase();
+  const paid = session.payment_status === "paid" && amountMatches && currencyMatches;
+
+  if (session.payment_status === "paid" && !paid) {
+    console.warn(
+      `[stripe] checkout.session.completed ${session.id}: amount/currency does not match plan ${plan.id} — not activating`
+    );
+  }
+
   const subscriptionId =
     typeof session.subscription === "string"
       ? session.subscription
@@ -87,12 +102,12 @@ async function handleCheckoutCompleted(session) {
   await upsertTransactionForSession(session, {
     vendorId,
     plan: plan.id,
-    // Never mark unpaid sessions as succeeded; Premium is only activated below.
+    // Never mark unpaid/mismatched sessions as succeeded; Premium is only activated below.
     status: paid ? "succeeded" : "pending",
     subscriptionId,
   });
 
-  if (!paid) return; // async payment still pending/failed — do not activate.
+  if (!paid) return; // async payment still pending/failed or amount mismatch — do not activate.
 
   await activateSubscription(vendorId, plan.id);
 }

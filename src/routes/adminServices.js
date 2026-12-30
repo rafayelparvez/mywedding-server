@@ -15,6 +15,9 @@ import {
 } from "../utils/services.js";
 
 const SORT_FIELDS = ["price", "createdAt"];
+const MAX_SEARCH_LENGTH = 100;
+const MAX_CATEGORY_LENGTH = 100;
+const MAX_LOCATION_LENGTH = 200;
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -23,8 +26,18 @@ function escapeRegExp(value) {
 /** Exported for unit tests. */
 export function parseAdminOptions(query) {
   if (query.search !== undefined && typeof query.search !== "string") return { error: "search must be a string" };
-  if (query.category !== undefined && !isNonEmptyString(query.category)) return { error: "category must be a non-empty string" };
-  if (query.location !== undefined && !isNonEmptyString(query.location)) return { error: "location must be a non-empty string" };
+  if (
+    query.category !== undefined &&
+    (!isNonEmptyString(query.category) || query.category.trim().length > MAX_CATEGORY_LENGTH)
+  ) {
+    return { error: `category must be a non-empty string of at most ${MAX_CATEGORY_LENGTH} characters` };
+  }
+  if (
+    query.location !== undefined &&
+    (!isNonEmptyString(query.location) || query.location.trim().length > MAX_LOCATION_LENGTH)
+  ) {
+    return { error: `location must be a non-empty string of at most ${MAX_LOCATION_LENGTH} characters` };
+  }
   if (query.status !== undefined && !SERVICE_STATUSES.includes(query.status)) {
     return { error: `status must be one of: ${SERVICE_STATUSES.join(", ")}` };
   }
@@ -51,6 +64,9 @@ export function parseAdminOptions(query) {
 
   const where = {};
   const search = (query.search ?? "").trim();
+  if (search.length > MAX_SEARCH_LENGTH) {
+    return { error: `search must be at most ${MAX_SEARCH_LENGTH} characters` };
+  }
   if (search) {
     const re = new RegExp(escapeRegExp(search), "i");
     where.$or = [

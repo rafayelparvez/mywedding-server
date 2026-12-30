@@ -43,7 +43,10 @@ export function isNonEmptyString(value) {
 
 /** Non-empty (after trim) string no longer than `max` characters. */
 export function isBoundedString(value, max) {
-  return isNonEmptyString(value) && value.trim().length <= max;
+  // Bound the raw length too: the value is stored untrimmed and the Mongo
+  // validator counts raw `maxLength`, so whitespace padding must not turn a
+  // rejected input into a database validation 500.
+  return isNonEmptyString(value) && value.length <= max;
 }
 
 export function isNonNegativeNumber(value) {
@@ -59,6 +62,9 @@ export function isSafeImageReference(value) {
   if (!isNonEmptyString(value)) return false;
   const candidate = value.trim();
   if (candidate.length > MAX_IMAGE_REFERENCE_LENGTH) return false;
+  // Reject control characters and backslashes: browsers normalize `\` to `/`
+  // in URLs, so `/\evil.example` would otherwise bypass the `//` check.
+  if (/[\u0000-\u001f\u007f\\]/.test(candidate)) return false;
   if (candidate.startsWith("data:")) return DATA_IMAGE_RE.test(candidate);
   if (candidate.startsWith("/")) return !candidate.startsWith("//");
   try {
@@ -117,12 +123,14 @@ export async function getUserById(userId) {
   }
 }
 
-/** Display name stored on services: the vendor's account name (email fallback). */
+/**
+ * Public display name stored on services: the vendor's account name, with a
+ * neutral fallback. Never fall back to the account email — vendorName is
+ * exposed on public service listings and must not leak PII.
+ */
 export function vendorNameFromUser(user) {
   const name = typeof user?.name === "string" ? user.name.trim() : "";
-  if (name) return name;
-  const email = typeof user?.email === "string" ? user.email.trim() : "";
-  return email || "Vendor";
+  return name || "Vendor";
 }
 
 /**

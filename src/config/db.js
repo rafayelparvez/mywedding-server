@@ -1,19 +1,36 @@
-import { MongoClient } from 'mongodb';
 
-import { env } from './env.js';
+import { MongoClient } from "mongodb";
+import { env } from "./env.js";
 
-// One shared client + DB handle. The DB name "mywedding" matches the frontend
-// (mywedding/src/lib/auth.ts: client.db("mywedding")), so the server and the
-// frontend share the same collections instead of duplicating auth data.
 export const client = new MongoClient(env.MONGODB_URI);
+
 export const db = client.db("mywedding");
 
+let connectionPromise;
+
 export async function connect() {
-  await client.connect();
-  await db.admin().ping(); // Fail fast if the cluster is unreachable.
-  return client;
+  if (!connectionPromise) {
+    connectionPromise = client.connect()
+      .then(async () => {
+        await db.admin().ping();
+        return client;
+      })
+      .catch((error) => {
+        connectionPromise = undefined;
+        throw error;
+      });
+  }
+
+  return connectionPromise;
 }
 
 export async function close() {
-  await client.close();
+  if (!connectionPromise) return;
+
+  try {
+    await connectionPromise;
+  } finally {
+    connectionPromise = undefined;
+    await client.close();
+  }
 }

@@ -103,13 +103,20 @@ export async function uploadImage(imageBuffer, mimeType) {
   const formData = new FormData();
   formData.append("image", imageBuffer.toString("base64"));
 
-  const response = await fetch(
-    `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      body: formData,
-    }
-  );
+  let response;
+  try {
+    response = await fetch(
+      `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        body: formData,
+        signal: AbortSignal.timeout(20_000),
+      }
+    );
+  } catch (err) {
+    console.error("[imgbb] request failed:", err?.message || err);
+    throw new ImageUploadError("Image upload failed. Please try again.", 502);
+  }
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => "");

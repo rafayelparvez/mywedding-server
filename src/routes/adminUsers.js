@@ -5,6 +5,7 @@ import { toObjectId } from "../utils/services.js";
 
 const MAX_LIMIT = 100;
 const DEFAULT_LIMIT = 50;
+const MAX_SEARCH_LENGTH = 100;
 const SORT_FIELDS = ["createdAt", "email", "name", "id"];
 
 const badRequest = (res, message) => res.status(400).json({ error: { status: 400, message } });
@@ -29,6 +30,9 @@ export function adminUsersRoutes(app) {
       return badRequest(res, "search must be a string");
     }
     const search = (query.search ?? "").trim();
+    if (search.length > MAX_SEARCH_LENGTH) {
+      return badRequest(res, `search must be at most ${MAX_SEARCH_LENGTH} characters`);
+    }
     if (query.role !== undefined && !USER_ROLES.includes(query.role)) {
       return badRequest(res, `role must be one of: ${USER_ROLES.join(", ")}`);
     }

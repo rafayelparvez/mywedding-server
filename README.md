@@ -117,7 +117,7 @@ Responses carry `RateLimit-*` headers and `Retry-After` on 429.
 - Input validation is explicit per route (bounds, allowlists, escaped regex search) — invalid input is a 400, never a DB validator 500.
 - Uploads are magic-byte validated (declared MIME is never trusted); webhook signatures are verified on the raw body before parsing.
 - CORS is pinned to `CLIENT_URL` (never `*`); `x-powered-by` disabled; custom security headers in `src/middleware/security.js`.
-- Known advisory: `better-auth@1.7.15` (phone-number field parsing) does not apply — this server never parses phone numbers, and the frontend pins the same version.
+- `better-auth` / `@better-auth/mongo-adapter` are pinned to `1.7.32` (patched for GHSA-q747-mqgr-4gh7, the phone-number claim advisory in <1.7.16).
 
 ## Environment variables
 

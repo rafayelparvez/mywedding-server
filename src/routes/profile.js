@@ -2,6 +2,7 @@ import { authAdapter } from "../auth/index.js";
 import { uploadSingleImage } from "../middleware/upload.js";
 import { imageUploadLimiter } from "../middleware/rateLimit.js";
 import { uploadImage } from "../utils/imgbb.js";
+import { PROFILE_NAME_MAX_LENGTH } from "../utils/services.js";
 
 // Fields users may change on their own profile. Everything else (role,
 // blocked status, subscription info, …) is admin/read-only.
@@ -28,8 +29,17 @@ export function profileRoutes(app) {
     }
 
     const name = body.name;
-    if (typeof name !== "string" || name.trim().length === 0) {
-      return res.status(400).json({ error: { status: 400, message: "name must be a non-empty string" } });
+    if (
+      typeof name !== "string" ||
+      name.trim().length === 0 ||
+      name.trim().length > PROFILE_NAME_MAX_LENGTH
+    ) {
+      return res.status(400).json({
+        error: {
+          status: 400,
+          message: `name must be a non-empty string of at most ${PROFILE_NAME_MAX_LENGTH} characters`,
+        },
+      });
     }
 
     try {

@@ -15,8 +15,8 @@
   "description": "",
   "main": "index.js",
 "scripts": {
-  "start": "node server.js",
-  "dev": "node --watch server.js",
+  "start": "node local.js",
+  "dev": "node --watch local.js",
   "test": "node --experimental-test-module-mocks --test \"test/**/*.test.js\""
 },
   "keywords": [],

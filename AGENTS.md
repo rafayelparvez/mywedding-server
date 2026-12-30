@@ -26,7 +26,9 @@ Express 5 + MongoDB (Atlas) JSON API for the MyWedding marketplace. It **only ve
 
 ## Wiring (order matters)
 
-Boot (`index.js`): `createApp()` → `connect()` → `ensureCollections()` → `ensureIndexes()` → `listen(PORT)`. SIGINT/SIGTERM close the Mongo client.
+Boot (`index.js`): `createApp()` → `connect()` → `ensureCollections()` → `ensureIndexes()` → `listen(PORT)`. SIGINT/SIGTERM close the Mongo client. This only runs when executed directly (`node index.js`) and `VERCEL` is unset.
+
+Vercel: `index.js` (Express preset entrypoint) and `api/index.js` both default-export the handler from `src/serverless.js` — never `listen()` or `process.exit()` there. Per instance it lazily `connect()`s (unreachable DB → 503 JSON, retried on the next request) and ensures collections/indexes once (failures are logged and retried, never fatal). The Mongo client uses `serverSelectionTimeoutMS: 10000` so an unreachable Atlas fails inside `maxDuration`.
 
 Order in `src/app.js`:
 
